@@ -27,6 +27,7 @@ jobs:
           track_progress: true
           claude_args: |
             --permission-mode default
+            --model opus
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob"
           prompt: |
             Review PR #${{ github.event.issue.number }} in ${{ github.repository }} as a senior engineer on this codebase. Optimize for correctness, security, and risk—not comment volume. Zero comments is a valid outcome if the PR is solid. Post inline review comments on specific lines where possible, plus a concise summary.
