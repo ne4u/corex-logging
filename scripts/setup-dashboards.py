@@ -402,7 +402,7 @@ def main():
     mcp = ["identity_name", "server_name", "method", "tool"]
 
     create_saved_search("4xx/5xx Errors", "HTTP 4xx and 5xx responses",
-                        "status >= 400", corex_pattern_id,
+                        "status >= 400 and not session_time: *", corex_pattern_id,
                         ["status", "method", "host", "uri", *client, "upstream_status",
                          "waf_action"])
     create_saved_search("Slow Requests (>1s)", "Requests that took longer than 1 second",

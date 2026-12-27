@@ -762,7 +762,9 @@ def waf_heatmap():
 # Request dashboard
 # ---------------------------------------------------------------------------
 
-_HTTP_QUERY = {"filters": [{"exists": {"field": "status"}}]}
+# TCP sessions are in the same index and have a status too, but no request.
+_HTTP_QUERY = {"filters": [{"exists": {"field": "status"}}],
+               "exclude": [{"exists": {"field": "session_time"}}]}
 _HTTP_PARTS = [("5xx", RED, "datum.b.server.doc_count"),
                ("4xx", AMBER, "datum.b.client.doc_count")]
 

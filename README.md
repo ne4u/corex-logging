@@ -149,6 +149,8 @@ Go to **Discover** and select the `corex-log-*`, `waf-logs-*`, or `mcp-events-*`
 
 Click a row of a list to filter the dashboard by it. Drag across a chart over time to zoom in. All panels follow the time range, the search bar and the filters.
 
+The request dashboard and the "4xx/5xx Errors" search leave out TCP sessions, which are in `corex-log-*` too. To see those, search for `session_time: *`.
+
 The WAF dashboard counts like **Metrics → WAF** in the coreX Platform:
 
 - It counts requests, not events: a request that matched three rules counts once, but appears under each of the three rules.
