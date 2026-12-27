@@ -158,7 +158,7 @@ The WAF dashboard counts like **Metrics → WAF** in the coreX Platform:
 - The CRS rules that only add up scores (949xxx, 959xxx, 980xxx) are left out of rules and categories. So are agent governance and business logic events, which have the modules `governance` and `logic`.
 - OpenSearch estimates the number of different requests, IPs and so on. Large numbers can be off by a fraction of a percent, and the lower rows of a top 10 by a little more if there are many different values.
 
-Countries and cities come from the `country` and `city` fields, which the coreX Platform adds to the logs. The country panels stay empty until it does, see [Country and city](#country-and-city).
+Countries and cities come from the `country`, `country_name` and `city` fields, which the coreX Platform adds to the logs. The country panels stay empty until it does, see [Country and city](#country-and-city).
 
 The panels are [Vega](https://vega.github.io/vega/) visualizations, defined in `scripts/dashboard_panels.py`. Edit that file and re-run `scripts/setup-dashboards.py` to change them.
 
@@ -181,7 +181,7 @@ One document per request from Angie's `corex_json` log format. Angie writes an e
 | Field | Description | Replaces (HAProxy) |
 |-------|-------------|--------------------|
 | `client_ip`, `client_port` | Client address | `client` |
-| `country`, `city` | Where the client IP is: ISO country code (`US`) and English city name. See [Country and city](#country-and-city) | same |
+| `country`, `country_name`, `city` | Where the client IP is: ISO country code (`US`), and the English names of the country (`United States`) and city. See [Country and city](#country-and-city) | `country`, `city` |
 | `listener` | Listener name | `frontend` |
 | `host`, `method`, `status`, `referer`, `user_agent` | Request and response basics | same |
 | `uri` | Request URI with its query string. `uri.keyword` is the exact value, `uri.path` the path without the query string | `path`, `query` |
@@ -198,19 +198,19 @@ One document per request from Angie's `corex_json` log format. Angie writes an e
 | `principal_*`, `gov_decision`, `gov_scope`, `gov_approval_id` | Agent governance, when it is enabled | new |
 | `request_id`, `unique_id` | Angie's request ID, and the ID shared with the WAF events | `unique_id` |
 
-TCP listeners log one document per session with `client_ip`, `country`, `city`, `listener_addr`, `listener_port`, `upstream`, `status`, `bytes_in`, `bytes_out` and `session_time` (seconds).
+TCP listeners log one document per session with `client_ip`, `country`, `country_name`, `city`, `listener_addr`, `listener_port`, `upstream`, `status`, `bytes_in`, `bytes_out` and `session_time` (seconds).
 
 The platform no longer logs `xff`, `asn`, `asn_org`, `asn_network`, `action`, `sec_rule`, `rl_name` and `termination`. Matches of security rules and rate limits are now WAF events, see below.
 
 ### Country and city
 
-The coreX Platform's Vector looks up `client_ip` in a MaxMind database and adds `country` and `city` to request logs, TCP sessions and WAF events. This needs:
+The coreX Platform's Vector looks up `client_ip` in a MaxMind database and adds `country`, `country_name` and `city` to request logs, TCP sessions and WAF events. This needs:
 
 - a coreX Platform version that adds these fields,
 - the GeoLite2 City database, which the coreX Platform downloads once a MaxMind license key is set there. With only the Country database, `city` is missing.
 - an **Apply** in the coreX Platform after the first download.
 
-Both fields are missing for addresses that the database does not know, such as private ones, and for logs written before the lookup was active. MCP Gateway events have no client IP, so they have no location either.
+The fields are missing for addresses that the database does not know, such as private ones, and for logs written before the lookup was active. MCP Gateway events have no client IP, so they have no location either.
 
 ## WAF Event Fields
 
@@ -223,7 +223,7 @@ The policy-agent writes one event per decision, not only for the WAF. These are 
 | `status` | HTTP status of a denial, otherwise `0` | `403` |
 | `rule_id`, `severity`, `msg` | The rule that decided | `942100`, `CRITICAL` |
 | `client_ip`, `host`, `uri`, `ja4`, `ja4h`, `unique_id` | The request | |
-| `country`, `city` | Where the client IP is, see [Country and city](#country-and-city) | `US`, `Minneapolis` |
+| `country`, `country_name`, `city` | Where the client IP is, see [Country and city](#country-and-city) | `US`, `United States`, `Minneapolis` |
 | `detail.*` | Details of the module. For the WAF, `detail.rules.rule_id`, `.severity` and `.msg` list every rule that matched. To search for values of the same rule, use `detail.rules: { rule_id: "942100" and severity: "CRITICAL" }` | |
 | `logic_*`, `reason`, `identity`, `issuer`, `claim`, `source`, `object`, `repeats` | Business logic events | |
 | `agent.*` | Governance events: `identity_id`, `identity_name`, `team_id`, `decision`, `scope`, `approval_id`, `budget`, `chain`, `trace_id`, ... `mcp-events-*` has the same object, so HTTP and MCP events of an agent can be joined on `agent.trace_id` | |
@@ -391,7 +391,7 @@ The setup script creates a combined index pattern `corex-log-*,waf-logs-*` with 
 
 The `@timestamp` field is added by Vector to both log types (parsed from `ts` for request logs and from the WAF log's `time` or `timestamp` field for WAF logs; the redundant source time fields are dropped) so the combined index pattern has a working time picker.
 
-The saved search defaults to these columns after the time: `unique_id`, `client_ip`, `country`, `city`, `host`, `uri`, `status`, `module`, `action`, `rule_id`, `msg`. Columns only contain values for the row's source index (e.g. `msg` is only set on `waf-logs-*` rows).
+The saved search defaults to these columns after the time: `unique_id`, `client_ip`, `country_name`, `city`, `host`, `uri`, `status`, `module`, `action`, `rule_id`, `msg`. Columns only contain values for the row's source index (e.g. `msg` is only set on `waf-logs-*` rows).
 
 ### OpenSearch Transform (optional, for advanced analysis)
 

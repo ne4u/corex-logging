@@ -27,6 +27,7 @@
         "client_ip": { "type": "ip" },
         "client_port": { "type": "integer" },
         "country": { "type": "keyword" },
+        "country_name": { "type": "keyword" },
         "city": { "type": "keyword" },
         "listener": { "type": "keyword" },
         "method": { "type": "keyword" },
