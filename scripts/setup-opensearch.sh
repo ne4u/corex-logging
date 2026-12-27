@@ -3,7 +3,7 @@
 # setup-opensearch.sh — Create index templates and Dashboards index patterns
 # =============================================================================
 # Run this once after `docker compose up -d` to configure OpenSearch with the
-# correct field mappings for HAProxy and WAF logs, and to create Dashboards
+# correct field mappings for request, WAF and MCP Gateway logs, and to create Dashboards
 # index patterns so the Discover UI can browse the data.
 #
 # Usage:
@@ -37,11 +37,11 @@ curl -sk --user "${OS_USER}:${OS_PASS}" -X PUT \
   -H 'Content-Type: application/json' \
   -d @"${SCRIPT_DIR}/index-templates/waf-logs.json" | python3 -c "import sys,json; r=json.load(sys.stdin); print('  acknowledged:', r.get('acknowledged', r))"
 
-echo "Creating index template: mcp-gateway-logs..."
+echo "Creating index template: mcp-events..."
 curl -sk --user "${OS_USER}:${OS_PASS}" -X PUT \
-  "${OS_HOST}/_index_template/mcp-gateway-logs" \
+  "${OS_HOST}/_index_template/mcp-events" \
   -H 'Content-Type: application/json' \
-  -d @"${SCRIPT_DIR}/index-templates/mcp-gateway-logs.json" | python3 -c "import sys,json; r=json.load(sys.stdin); print('  acknowledged:', r.get('acknowledged', r))"
+  -d @"${SCRIPT_DIR}/index-templates/mcp-events.json" | python3 -c "import sys,json; r=json.load(sys.stdin); print('  acknowledged:', r.get('acknowledged', r))"
 
 echo ""
 echo "Waiting for OpenSearch Dashboards to be ready..."
@@ -88,8 +88,8 @@ find_or_create_index_pattern "corex-log-*"
 echo "Creating Dashboards index pattern: waf-logs-*..."
 find_or_create_index_pattern "waf-logs-*"
 
-echo "Creating Dashboards index pattern: mcp-gateway-logs-*..."
-find_or_create_index_pattern "mcp-gateway-logs-*"
+echo "Creating Dashboards index pattern: mcp-events-*..."
+find_or_create_index_pattern "mcp-events-*"
 
 echo "Creating Dashboards index pattern: corex-log-*,waf-logs-* (combined for correlation)..."
 find_or_create_index_pattern "corex-log-*,waf-logs-*"
@@ -103,7 +103,7 @@ echo ""
 echo "Setup complete!"
 echo "  OpenSearch:       ${OS_HOST}"
 echo "  Dashboards:       ${DASH_HOST}"
-echo "  HAProxy index:    corex-log-*"
+echo "  Request index:    corex-log-*"
 echo "  WAF index:        waf-logs-*"
-echo "  MCP Gateway index: mcp-gateway-logs-*"
-echo "  Dashboards:       CoreX HAProxy Overview, CoreX WAF Overview, MCP Gateway Overview"
+echo "  MCP Gateway index: mcp-events-*"
+echo "  Dashboards:       CoreX Request Overview, CoreX WAF Overview, MCP Gateway Overview"

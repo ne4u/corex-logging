@@ -1,23 +1,23 @@
 # coreX Logging Pipeline
 
-OpenSearch + OpenSearch Dashboards + OpenSearch MCP server for HAProxy + WAF + MCP Gateway logs, using Docker Compose.
+OpenSearch + OpenSearch Dashboards + OpenSearch MCP server for request + WAF + MCP Gateway logs, using Docker Compose.
 
-This is a standalone project that runs alongside the [coreX Manager](https://github.com/akauffman/corex_manager) stack. It provides the OpenSearch storage, Dashboards UI, and an OpenSearch MCP server (tool interface for querying logs) for HAProxy request logs, WAF (Coraza SPOA) logs, and MCP Gateway audit logs.
+This is a standalone project that runs alongside the [coreX Platform](https://github.com/ne4u/corex-plat) stack. It provides the OpenSearch storage, Dashboards UI, and an OpenSearch MCP server (tool interface for querying logs) for Angie request logs, WAF (policy-agent) events, and MCP Gateway events.
 
-> **Note:** The [Vector](https://vector.dev) log collector that ships logs from HAProxy/Coraza/MCP Gateway into OpenSearch is now part of coreX Manager. This repo no longer runs a Vector service — it only provides OpenSearch, OpenSearch Dashboards, and the OpenSearch MCP server. See the coreX Manager stack for Vector configuration, sources, VRL transforms, and HAProxy LogDestination setup.
+> **Note:** The [Vector](https://vector.dev) log collector that ships logs from Angie, the policy-agent and the MCP Gateway into OpenSearch is part of the coreX Platform. This repo no longer runs a Vector service — it only provides OpenSearch, OpenSearch Dashboards, and the OpenSearch MCP server. Its configuration is generated from the sinks on the platform's Log Pipeline page.
 
 ## Architecture
 
 ```
-corex_manager stack                          corex-logging stack
+corex-plat stack                             corex-logging stack
 ┌──────────┐   ┌─────────┐                ┌────────────┐
-│ HAProxy  │   │ Vector  │ ─────────────> │ OpenSearch │
-│ (corex)  │   │ (corex) │                │ haproxy-*  │
+│ Angie    │   │ Vector  │ ─────────────> │ OpenSearch │
+│ (corex)  │   │ (corex) │                │ corex-log-*│
 └──────────┘   └─────────┘                ├────────────┤
 ┌──────────┐      │                       │ waf-logs-* │
-│ Coraza   │ ─────┘                       ├────────────┤
-│ SPOA     │                              │ mcp-       │
-└──────────┘                              │ gateway-*  │
+│ policy-  │ ─────┘                       ├────────────┤
+│ agent    │                              │ mcp-       │
+└──────────┘                              │ events-*   │
 ┌──────────┐   ┌─────────┐                │            │
 │ MCP      │   │ Vector  │ ─────────────> │            │
 │ Gateway  │   │ (corex) │                └────────────┤
@@ -35,15 +35,17 @@ corex_manager stack                          corex-logging stack
 
 | Log type | Source | OpenSearch Index |
 |----------|--------|------------------|
-| HAProxy request logs | HAProxy `log` directive (syslog, collected by Vector in coreX Manager) | `corex-log-YYYY.MM.DD` |
-| WAF (Coraza SPOA) logs | `/app/data/coraza-spoa.log` file (tailed by Vector in coreX Manager) | `waf-logs-YYYY.MM.DD` |
-| MCP Gateway audit logs | MCP Gateway audit log (collected by Vector in coreX Manager) | `mcp-gateway-logs-YYYY.MM.DD` |
+| Request logs | Angie `corex_json` access log, and `corex_tcp` for TCP listeners (syslog) | `corex-log-YYYY.MM.DD` |
+| WAF events | policy-agent event log, `/app/data/policy-agent.log` | `waf-logs-YYYY.MM.DD` |
+| MCP Gateway events | MCP Gateway event log, `/app/data/mcp/events.ndjson` | `mcp-events-YYYY.MM.DD` |
 
-Vector (in coreX Manager) collects HAProxy request logs via syslog, WAF (Coraza SPOA) logs via file tailing, and MCP Gateway audit logs, decodes JA4 TLS fingerprints, request fingerprints (req_fp), and unique request IDs into structured sub-fields, and ships them to separate OpenSearch indices in this stack.
+These are the default index names of the platform's `elasticsearch` sink. If a sink overrides them (`index`, `index_corex`, `index_waf`, `index_mcp`), the names must still match the index templates in `scripts/index-templates/`.
+
+Vector (in the coreX Platform) collects the logs, decodes JA4 TLS fingerprints, request fingerprints (`req_fp`) and unique request IDs into sub-fields, and ships them to separate indices in this stack.
 
 ## Prerequisites
 
-1. **coreX Manager stack running** via `docker compose up -d` in the `corex_manager/` directory (this includes the Vector log collector)
+1. **coreX Platform stack running** via `docker compose up -d` in the `corex-plat/` directory (this includes the Vector log collector)
 2. **Docker Compose** (v2+)
 
 ## Setup
@@ -71,7 +73,7 @@ mkdir -p /mnt/nsf-volume/opensearch
 chown 1000:1000 /mnt/nsf-volume/opensearch
 ```
 
-The `opensearch-mcp` service joins the external `corex-net` network so coreX Manager and other MCP clients can reach it. If your coreX Manager deployment uses a non-default Docker Compose project name, update `COREX_NETWORK_NAME` in `.env` to match the external network name:
+The `opensearch-mcp` service joins the external `corex-net` network so the coreX Platform and other MCP clients can reach it. If your coreX Platform deployment uses a non-default Docker Compose project name, update `COREX_NETWORK_NAME` in `.env` to match the external network name:
 
 ```env
 COREX_NETWORK_NAME=haproxy_manager_corex-net
@@ -91,7 +93,7 @@ docker compose up -d
 This starts three services:
 - **opensearch** — single-node OpenSearch with security plugin (demo certs), port 9200
 - **opensearch-dashboards** — OpenSearch Dashboards UI, port 5601
-- **opensearch-mcp** — OpenSearch MCP server (streamable HTTP transport), port 9900; joins both `logging-net` (to reach OpenSearch) and `corex-net` (so coreX Manager / MCP clients can reach it)
+- **opensearch-mcp** — OpenSearch MCP server (streamable HTTP transport), port 9900; joins both `logging-net` (to reach OpenSearch) and `corex-net` (so the coreX Platform / MCP clients can reach it)
 
 Wait for OpenSearch to become healthy:
 ```bash
@@ -106,39 +108,129 @@ OPENSEARCH_ADMIN_PASSWORD=YourPassword ./scripts/setup-opensearch.sh
 ```
 
 This creates:
-- OpenSearch index templates for `corex-log-*`, `waf-logs-*`, and `mcp-gateway-logs-*` with explicit field mappings (JA4 sub-fields, req_fp sub-fields, IP types, MCP Gateway audit fields, etc.)
+- OpenSearch index templates for `corex-log-*`, `waf-logs-*`, and `mcp-events-*` with explicit field mappings (JA4 sub-fields, req_fp sub-fields, IP types, MCP Gateway audit fields, etc.)
 - Dashboards index patterns so the Discover UI can browse all indices
-- Saved searches: "4xx/5xx Errors", "Slow Requests (>1s)", "WAF Blocked Requests", "Security Rule Hits", "MCP Gateway Errors", "MCP Gateway Denied", "MCP Gateway DLP/Guardrail Hits", "MCP Gateway Slow Requests (>1s)"
-- Visualizations: requests over time, status code distribution, top client IPs, top ASN organizations, top request paths, avg response time, WAF events over time, WAF events by message, WAF actions, top WAF client IPs, MCP requests over time, MCP method/action/status distribution, top MCP tools/servers/identities, MCP avg latency, MCP latency by tool
-- Dashboards: "CoreX HAProxy Overview" (6 panels), "CoreX WAF Overview" (4 panels), and "MCP Gateway Overview" (9 panels)
+- Saved searches: "4xx/5xx Errors", "Slow Requests (>1s)", "WAF Blocked Requests", "Security Rule Hits", "Request Correlation (Requests + WAF)", "MCP Gateway Errors", "MCP Gateway Denied", "MCP Gateway DLP/Guardrail Hits", "MCP Gateway Slow Requests (>1s)"
+- Dashboards: "CoreX Request Overview" (8 panels), "CoreX WAF Overview" (11 panels), and "MCP Gateway Overview" (9 panels). See [Dashboards](#dashboards).
+
+The script can be re-run at any time. Objects it created before are updated in place, which also overwrites changes made to them in the UI; save your own versions under another title.
 
 ### 4. Verify data in OpenSearch
 
-Once Vector (in coreX Manager) is configured to ship logs to this OpenSearch instance:
+Once Vector (in the coreX Platform) is configured to ship logs to this OpenSearch instance:
 
 ```bash
-# Check HAProxy log count
+# Check request log count
 curl -sku admin:$OPENSEARCH_ADMIN_PASSWORD https://localhost:9200/corex-log-*/_count
 
 # Check a sample document — verify JA4 and req_fp sub-fields are decoded
 curl -sku admin:$OPENSEARCH_ADMIN_PASSWORD https://localhost:9200/corex-log-*/_search?size=1 | python3 -m json.tool
 
-# Check WAF log count (generate WAF traffic first by triggering a Coraza rule)
+# Check WAF log count (generate WAF traffic first by triggering a WAF rule)
 curl -sku admin:$OPENSEARCH_ADMIN_PASSWORD https://localhost:9200/waf-logs-*/_count
 
 # Check MCP Gateway log count
-curl -sku admin:$OPENSEARCH_ADMIN_PASSWORD https://localhost:9200/mcp-gateway-logs-*/_count
+curl -sku admin:$OPENSEARCH_ADMIN_PASSWORD https://localhost:9200/mcp-events-*/_count
 ```
 
 ### 5. Open OpenSearch Dashboards
 
 Navigate to `http://localhost:5601` and log in with `admin` / your `OPENSEARCH_ADMIN_PASSWORD`.
 
-Go to **Discover** and select the `corex-log-*`, `waf-logs-*`, or `mcp-gateway-logs-*` index pattern to browse logs. The decoded JA4 sub-fields (`ja4_proto`, `ja4_version`, `ja4_sni`, etc.) and req_fp sub-fields (`req_fp_method`, `req_fp_path_depth`, `req_fp_hdr_count`, etc.) are available as searchable columns in the HAProxy index. MCP Gateway audit fields (`method`, `tool`, `action`, `status`, `latency_ms`, etc.) are available in the MCP Gateway index.
+Go to **Discover** and select the `corex-log-*`, `waf-logs-*`, or `mcp-events-*` index pattern to browse logs. The decoded JA4 sub-fields (`ja4_proto`, `ja4_version`, `ja4_sni`, etc.) and req_fp sub-fields (`req_fp_method`, `req_fp_path_depth`, `req_fp_hdr_count`, etc.) are available as searchable columns in the request index. MCP Gateway audit fields (`method`, `tool`, `action`, `status`, `latency_ms`, etc.) are available in the MCP Gateway index.
+
+## Dashboards
+
+| Dashboard | Panels |
+|-----------|--------|
+| CoreX Request Overview | Request summary, requests over time by outcome, response time (median, p95, p99), status codes, top hosts, top countries, top client IPs, top request paths |
+| CoreX WAF Overview | WAF summary compared with the previous period, blocked vs. detected over time, attack categories, top rules, top paths, top source IPs, severity, events by protection (WAF rules, rate limits, bans, ...), top hosts, top countries, attacks by weekday and hour |
+| MCP Gateway Overview | MCP summary, requests over time by outcome, latency (median, p95, p99), top tools, top servers, top identities, methods, decisions, slowest tools |
+
+Click a row of a list to filter the dashboard by it. Drag across a chart over time to zoom in. All panels follow the time range, the search bar and the filters.
+
+The request dashboard and the "4xx/5xx Errors" search leave out TCP sessions, which are in `corex-log-*` too. To see those, search for `session_time: *`.
+
+The WAF dashboard counts like **Metrics → WAF** in the coreX Platform:
+
+- It counts requests, not events: a request that matched three rules counts once, but appears under each of the three rules.
+- A request is *blocked* if a WAF rule, rate limit, ban or other protection stopped it, and *detected* if a rule matched but the request was let through.
+- The CRS rules that only add up scores (949xxx, 959xxx, 980xxx) are left out of rules and categories. So are agent governance and business logic events, which have the modules `governance` and `logic`.
+- OpenSearch estimates the number of different requests, IPs and so on. Large numbers can be off by a fraction of a percent, and the lower rows of a top 10 by a little more if there are many different values.
+
+Countries and cities come from the `country` and `city` fields, which the coreX Platform adds to the logs. The country panels stay empty until it does, see [Country and city](#country-and-city).
+
+The panels are [Vega](https://vega.github.io/vega/) visualizations, defined in `scripts/dashboard_panels.py`. Edit that file and re-run `scripts/setup-dashboards.py` to change them.
+
+## Upgrading
+
+1. Pull the new images and restart: `docker compose pull --ignore-buildable && docker compose up -d --build`. OpenSearch cannot be downgraded on the same data, so take a snapshot or a copy of the data directory first.
+2. Re-run `./scripts/setup-opensearch.sh` to install the current index templates and update the dashboards.
+
+An index template only applies to indices created after it. Existing indices keep their old mapping, so panels that use new fields can show an error until the next daily index is created (midnight UTC). After that, those panels leave out the days before the upgrade.
+
+When coming from the earlier, HAProxy-based coreX Manager:
+
+- Existing indices are kept, but their documents have the old field names (`client`, `path`, `be_response_time`, ...), so the new dashboards show them only in part. See [Request log fields](#request-log-fields) for the new names.
+- MCP Gateway events moved from `mcp-gateway-logs-*` to `mcp-events-*`. The old indices, their template and their index pattern are left alone. Delete the `mcp-gateway-logs-*` index pattern in Dashboards once its indices are gone, or Dashboards reports "No matching indices found".
+
+## Request Log Fields
+
+One document per request from Angie's `corex_json` log format. Angie writes an empty string when a field has no value, so a query for "has a value" has to leave those out: `waf_action: * and not waf_action: ""`. Numbers and IP addresses that are empty or malformed are not indexed, but the document is.
+
+| Field | Description | Replaces (HAProxy) |
+|-------|-------------|--------------------|
+| `client_ip`, `client_port` | Client address | `client` |
+| `country`, `city` | Where the client IP is: ISO country code (`US`) and English city name. See [Country and city](#country-and-city) | same |
+| `listener` | Listener name | `frontend` |
+| `host`, `method`, `status`, `referer`, `user_agent` | Request and response basics | same |
+| `uri` | Request URI with its query string. `uri.keyword` is the exact value, `uri.path` the path without the query string | `path`, `query` |
+| `bytes` | Response body size in bytes | `bytes_out` |
+| `request_time` | Total time in **seconds** (float) | `total_time` (ms) |
+| `upstream`, `upstream_status`, `upstream_time` | Backend server, its status, and its time in **seconds**. A retried request lists every attempt (`502, 200`); its `upstream_time` is then shown but not indexed as a number | `backend`, `server`, `be_response_time` (ms) |
+| `status_source` | Where the status came from, e.g. `edge` when the policy-agent answered | same |
+| `tls_version`, `tls_cipher`, `sni` | TLS connection | new |
+| `ja4`, `ja4l`, `ja4h`, `ja4t`, `h2fp`, `h3fp` | Client fingerprints, as far as they are enabled in the platform | `ja4` |
+| `waf_action`, `waf_anomaly_score`, `waf_rule_id`, `waf_rules` | WAF result: action, score, first rule, and all rules (comma-separated) | `waf_status`, `waf_rules_hit`, `waf_rule_ids` |
+| `risk_score`, `risk_rules_hit`, `risk_rules_hit_count`, `risk_hit_density` | Risk scoring. `risk_hit_density` is now a number (percent) | same |
+| `bot_verified`, `bot_slug`, `bot_method`, `bot_key_id` | Verified bots (`bot_verified` is `1` or `0`) | new |
+| `cxid`, `beacon_trusted`, `csp_report`, `asset_beacon` | Page Protect | new |
+| `principal_*`, `gov_decision`, `gov_scope`, `gov_approval_id` | Agent governance, when it is enabled | new |
+| `request_id`, `unique_id` | Angie's request ID, and the ID shared with the WAF events | `unique_id` |
+
+TCP listeners log one document per session with `client_ip`, `country`, `city`, `listener_addr`, `listener_port`, `upstream`, `status`, `bytes_in`, `bytes_out` and `session_time` (seconds).
+
+The platform no longer logs `xff`, `asn`, `asn_org`, `asn_network`, `action`, `sec_rule`, `rl_name` and `termination`. Matches of security rules and rate limits are now WAF events, see below.
+
+### Country and city
+
+The coreX Platform's Vector looks up `client_ip` in a MaxMind database and adds `country` and `city` to request logs, TCP sessions and WAF events. This needs:
+
+- a coreX Platform version that adds these fields,
+- the GeoLite2 City database, which the coreX Platform downloads once a MaxMind license key is set there. With only the Country database, `city` is missing.
+- an **Apply** in the coreX Platform after the first download.
+
+Both fields are missing for addresses that the database does not know, such as private ones, and for logs written before the lookup was active. MCP Gateway events have no client IP, so they have no location either.
+
+## WAF Event Fields
+
+The policy-agent writes one event per decision, not only for the WAF. These are in `waf-logs-*`:
+
+| Field | Description | Example |
+|-------|-------------|---------|
+| `module` | What decided: `waf`, `rules`, `ratelimit`, `bans`, `policy`, `armor`, `req_fp`, `logic`, `leak_watch`, `governance` | `waf` |
+| `action` | `pass`, `deny`, `redirect` or `challenge` | `deny` |
+| `status` | HTTP status of a denial, otherwise `0` | `403` |
+| `rule_id`, `severity`, `msg` | The rule that decided | `942100`, `CRITICAL` |
+| `client_ip`, `host`, `uri`, `ja4`, `ja4h`, `unique_id` | The request | |
+| `country`, `city` | Where the client IP is, see [Country and city](#country-and-city) | `US`, `Minneapolis` |
+| `detail.*` | Details of the module. For the WAF, `detail.rules.rule_id`, `.severity` and `.msg` list every rule that matched. To search for values of the same rule, use `detail.rules: { rule_id: "942100" and severity: "CRITICAL" }` | |
+| `logic_*`, `reason`, `identity`, `issuer`, `claim`, `source`, `object`, `repeats` | Business logic events | |
+| `agent.*` | Governance events: `identity_id`, `identity_name`, `team_id`, `decision`, `scope`, `approval_id`, `budget`, `chain`, `trace_id`, ... `mcp-events-*` has the same object, so HTTP and MCP events of an agent can be joined on `agent.trace_id` | |
 
 ## Decoded Fields
 
-The fields below are decoded by Vector (now in coreX Manager) before logs are shipped to OpenSearch. They are documented here so you know what's available to query and visualize in Dashboards.
+The fields below are decoded by Vector (in the coreX Platform) before logs are shipped to OpenSearch. They are documented here so you know what's available to query and visualize in Dashboards.
 
 ### JA4 (TLS fingerprint)
 
@@ -170,7 +262,7 @@ SNI decode map: `d`→domain (SNI present), `i`→ip (no SNI)
 
 ### req_fp (HTTP request fingerprint)
 
-The `req_fp` field (17 underscore-separated fields) is decoded into human-readable sub-fields. The base62-encoded path (field 1) is kept as a raw keyword for fingerprint matching — the `path` and `query` fields from HAProxy's `%HP`/`%HQ` log directives already provide the human-readable request path. All other encoded field codes are mapped to human-readable values.
+The `req_fp` field (15 underscore-separated fields, all from the request) is decoded into human-readable sub-fields. The base62-encoded path (field 1) is kept as a raw keyword for fingerprint matching — the `uri` field already has the human-readable request path. All other encoded field codes are mapped to human-readable values.
 
 | Field | Description | Example |
 |-------|-------------|---------|
@@ -194,8 +286,8 @@ The `req_fp` field (17 underscore-separated fields) is decoded into human-readab
 | `req_fp_cookie_fields` | Cookie field name initials | `stu` |
 | `req_fp_referer_raw` | Raw referer code | `s` |
 | `req_fp_referer` | Decoded referer status | `same-origin` |
-| `req_fp_status` | HTTP response status (integer) | `200` |
-| `req_fp_body_bytes` | Response body bytes (long) | `1024` |
+
+The response status and size are not part of the fingerprint; use `status` and `bytes`. Older 17-field fingerprints are still decoded, without their last two fields.
 
 Method decode map: `ge`→GET, `po`→POST, `pu`→PUT, `de`→DELETE, `pa`→PATCH, `he`→HEAD, `op`→OPTIONS, `co`→CONNECT, `tr`→TRACE
 
@@ -209,50 +301,29 @@ Referer decode map: `n`→none, `s`→same-origin, `x`→cross-origin
 
 Param type decode map (raw field, not auto-decoded): `i`→int, `f`→float, `s`→string, `c`→char, `b`→bool, `t`→time, `d`→date, `z`→datetime+tz, `e`→empty, `o`→object, `l`→list
 
-### unique_id (HAProxy request identifier)
+### unique_id (request identifier)
 
-The `unique_id` field is HAProxy's `%ID` — a hex-encoded composite identifier. It's used as the OpenSearch document `_id` for deduplication, and also decoded into structured sub-fields.
+The `unique_id` field is a hex-encoded composite identifier that the policy-agent creates, in the format of HAProxy's `%ID`. It's used as the OpenSearch document `_id` for deduplication, and also decoded into structured sub-fields.
 
-Format: `%{+X}o %ci:%cp_%Ts_%rt:%pid` (3 underscore-separated parts, all hex)
+Format: `{client_ip}:{client_port}_{timestamp}_{counter}:{pid}` (3 underscore-separated parts, all hex)
 
 Example: `4A07F20E:8C04_6A9889FC_14FD:0012`
 
 | Field | Description | Example |
 |-------|-------------|---------|
-| `unique_id` | Raw HAProxy unique ID | `4A07F20E:8C04_6A9889FC_14FD:0012` |
+| `unique_id` | Raw unique ID | `4A07F20E:8C04_6A9889FC_14FD:0012` |
 | `unique_id_client_ip` | Client IP decoded from hex | `74.7.242.14` |
 | `unique_id_client_port` | Client port decoded from hex | `35844` |
 | `unique_id_timestamp` | Unix timestamp (epoch seconds) decoded from hex | `1788420092` |
 | `unique_id_timestamp_iso` | ISO 8601 timestamp (UTC) | `2026-08-31T12:41:32Z` |
-| `unique_id_request_counter` | HAProxy request counter decoded from hex | `5373` |
-| `unique_id_pid` | HAProxy process ID decoded from hex | `18` |
+| `unique_id_request_counter` | Request counter decoded from hex | `5373` |
+| `unique_id_pid` | Process ID decoded from hex | `18` |
 
 If `unique_id` is missing, a UUID v4 is generated for the document `_id` and the decoded sub-fields are not set.
 
-### ASN enrichment (GeoLite2-ASN)
-
-HAProxy enriches each log entry with ASN data from the MaxMind GeoLite2-ASN database via the Rust `geoip2` Lua module. The following fields are emitted directly in the JSON log-format — no Vector-side enrichment needed:
-
-| Field | Description | Example |
-|-------|-------------|---------|
-| `asn` | Autonomous system number with `AS` prefix | `AS7922` |
-| `asn_org` | Autonomous system organization name | `Comcast Cable Communications, LLC` |
-| `asn_network` | Network CIDR block containing the client IP | `73.0.0.0/8` |
-
-These fields are populated when the Rust geoip2 module is available and the GeoLite2-ASN database is loaded. If the lookup fails (e.g., IP not in database), the fields are empty strings.
-
-### Captured HTTP headers
-
-In addition to the core request fields, HAProxy emits the following HTTP headers as top-level fields in the JSON log line:
-
-| Field | Description | Example |
-|-------|-------------|---------|
-| `xff` | Full `X-Forwarded-For` header chain as received from the client/upstream proxy | `203.0.113.195, 198.51.100.42` |
-| `referer` | `Referer` HTTP header (the full URL/URI the request came from, when present) | `https://example.com/page` |
-
 ### MCP Gateway audit fields
 
-The MCP Gateway emits one JSON audit event per request, with fields for the calling identity, target server, MCP method, and authorization/guardrail outcomes. These fields are available in the `mcp-gateway-logs-*` index:
+The MCP Gateway emits one JSON audit event per request, with fields for the calling identity, target server, MCP method, and authorization/guardrail outcomes. These fields are available in the `mcp-events-*` index:
 
 | Field | Description | Example |
 |-------|-------------|---------|
@@ -269,16 +340,18 @@ The MCP Gateway emits one JSON audit event per request, with fields for the call
 | `tool` | Tool name (for `tools/call`), format `server__tool` | `corex-manager__list_users` |
 | `resource_uri` | Resource URI (for `resources/read`), null otherwise | `null` |
 | `prompt` | Prompt name (for `prompts/get`), null otherwise | `null` |
-| `action` | Authorization decision | `allow` or `deny` |
-| `status` | Request outcome | `ok` or `error` |
+| `action` | Decision: `allow`, `deny`, `dlp_blocked`, `guardrail_blocked`, `blocked`, `auth_failed`, `rate_limited`, `ip_rate_limited`, `approval_pending`, ... | `allow` |
+| `status` | Request outcome: `ok`, `upstream_error`, `policy_denied`, `auth_failed`, `rate_limited`, ... | `ok` |
 | `latency_ms` | Request latency in milliseconds (integer) | `395` |
 | `error` | Error message (null when status is `ok`) | `null` |
 | `bytes_in` | Request payload size in bytes (long) | `51` |
 | `bytes_out` | Response payload size in bytes (long) | `1096` |
-| `dlp_hits` | DLP (Data Loss Prevention) rule hits (object, null when none) | `null` |
-| `guardrail_hits` | Guardrail rule hits (object, null when none) | `null` |
+| `dlp_hits` | DLP (Data Loss Prevention) rule hits: `rule`, `detector`, `action`, `count` | `null` |
+| `guardrail_hits` | Guardrail rule hits: `rule`, `pack`, `action`, `count` | `null` |
+| `params`, `result` | Request and response payload, only with `MCP_LOG_PAYLOADS=true` in the gateway | |
+| `agent.*` | Governance decision, the same object as in [WAF events](#waf-event-fields) | |
 
-The `dlp_hits` and `guardrail_hits` fields use the OpenSearch `object` type with dynamic mapping, so sub-fields are automatically mapped and queryable (e.g., `dlp_hits.rule_name: "ssn"`) once documents with those fields are ingested. They are `null` when no DLP or guardrail rules were triggered. Until documents with non-null DLP/guardrail hits are ingested, these fields won't appear in the Dashboards field list — re-run `setup-dashboards.py` after such data arrives to refresh the field cache.
+Query the hits by their sub-fields, for example `dlp_hits.rule: "ssn"`.
 
 ## Services
 
@@ -294,9 +367,9 @@ The `opensearch-mcp` service exposes OpenSearch as an [MCP](https://modelcontext
 
 The service joins two Docker networks:
 - **`logging-net`** — to reach the `opensearch` service (`OPENSEARCH_URL=https://opensearch:9200`)
-- **`corex-net`** (external, `haproxy_manager_corex-net`) — so coreX Manager and other MCP clients on the coreX network can reach it at `opensearch-mcp:9900`
+- **`corex-net`** (external, `haproxy_manager_corex-net`) — so the coreX Platform and other MCP clients on the coreX network can reach it at `opensearch-mcp:9900`
 
-To register the OpenSearch MCP server as a tool in coreX Manager, point the MCP client at:
+To register the OpenSearch MCP server as a tool in the coreX Platform, point the MCP client at:
 ```
 http://opensearch-mcp:9900
 ```
@@ -305,26 +378,24 @@ Authentication uses the same `OPENSEARCH_ADMIN_PASSWORD` as the rest of the stac
 
 ## Log Correlation
 
-Both HAProxy logs and WAF (Coraza SPOA) logs share the same `unique_id` field — HAProxy passes its `%ID` to the Coraza SPOA via the `id=unique-id` SPOE argument, and Coraza includes it in its log output. This allows correlating a request's HAProxy log entry with all WAF rule hits for that request.
+Request logs and WAF events share the same `unique_id` field: the policy-agent creates it, writes it to its own events and hands it to Angie for the request log. This allows correlating a request's log entry with all WAF events for that request.
 
 ### Combined Saved Search (auto-created)
 
-The setup script creates a combined index pattern `corex-log-*,waf-logs-*` with `@timestamp` as the common time field, plus a saved search "Request Correlation (HAProxy + WAF)". To use it:
+The setup script creates a combined index pattern `corex-log-*,waf-logs-*` with `@timestamp` as the common time field, plus a saved search "Request Correlation (Requests + WAF)". To use it:
 
 1. Open Dashboards → Discover
-2. Open the saved search "Request Correlation (HAProxy + WAF)"
+2. Open the saved search "Request Correlation (Requests + WAF)"
 3. Add a filter: `unique_id` = the request ID you want to investigate (e.g. `4A07F20E:8C04_6A9889FC_14FD:0012`)
-4. You'll see the HAProxy log entry and all WAF events for that request, sorted by `@timestamp`
+4. You'll see the request log entry and all WAF events for that request, sorted by `@timestamp`
 
-The `@timestamp` field is added by Vector to both log types (parsed from `ts` for HAProxy logs and from the WAF log's `time` or `timestamp` field for WAF logs; the redundant source time fields are dropped) so the combined index pattern has a working time picker.
+The `@timestamp` field is added by Vector to both log types (parsed from `ts` for request logs and from the WAF log's `time` or `timestamp` field for WAF logs; the redundant source time fields are dropped) so the combined index pattern has a working time picker.
 
-The saved search defaults to these columns: `@timestamp`, `unique_id`, `client`, `client_ip`, `method`, `path`, `status`, `action`, `rule_id`, `msg`, `severity`, `uri`. Columns only contain values for the row's source index (e.g. `msg` is only set on `waf-logs-*` rows, `method`/`path`/`status` only on `corex-log-*` rows).
-
-If WAF fields like `msg` or `rule_id` are not visible, the combined index pattern's field cache was likely populated before WAF data was ingested. Re-run `scripts/setup-dashboards.py` after both indices have documents, or go to **Stack Management → Index Patterns → `corex-log-*,waf-logs-*`** and click the refresh icon to update the field list.
+The saved search defaults to these columns after the time: `unique_id`, `client_ip`, `country`, `city`, `host`, `uri`, `status`, `module`, `action`, `rule_id`, `msg`. Columns only contain values for the row's source index (e.g. `msg` is only set on `waf-logs-*` rows).
 
 ### OpenSearch Transform (optional, for advanced analysis)
 
-For a more structured correlation, you can use OpenSearch's [Transform](https://docs.opensearch.org/latest/data-prepper/transform/) feature to continuously join WAF events with HAProxy logs on `unique_id` into a new `corex-corlated-*` index. Each document in the correlated index would contain the full HAProxy request context (method, path, status, ASN, JA4) plus an array of WAF rule hits.
+For a more structured correlation, you can use OpenSearch's [Transform](https://docs.opensearch.org/latest/data-prepper/transform/) feature to continuously join WAF events with request logs on `unique_id` into a new `corex-corlated-*` index. Each document in the correlated index would contain the full request context (method, URI, status, JA4) plus an array of WAF rule hits.
 
 To set this up manually:
 
@@ -356,7 +427,7 @@ curl -ku admin:$OPENSEARCH_ADMIN_PASSWORD -X PUT \
   }'
 ```
 
-2. Create an index template for the correlated index with the HAProxy fields you want to join:
+2. Create an index template for the correlated index with the request fields you want to join:
 
 ```bash
 curl -ku admin:$OPENSEARCH_ADMIN_PASSWORD -X PUT \
@@ -365,7 +436,7 @@ curl -ku admin:$OPENSEARCH_ADMIN_PASSWORD -X PUT \
   -d @scripts/index-templates/corex-log.json
 ```
 
-3. Use an [enrichment pipeline](https://docs.opensearch.org/latest/data-prepper/transform/) to enrich the correlated documents with HAProxy fields (method, path, status, ASN, JA4) by looking up `unique_id` in `corex-log-*`.
+3. Use an [enrichment pipeline](https://docs.opensearch.org/latest/data-prepper/transform/) to enrich the correlated documents with request fields (method, URI, status, JA4) by looking up `unique_id` in `corex-log-*`.
 
 4. Create a Dashboards index pattern for `corex-correlated` to visualize WAF rule hits with full request context.
 
@@ -373,11 +444,11 @@ curl -ku admin:$OPENSEARCH_ADMIN_PASSWORD -X PUT \
 
 ### No logs appearing in OpenSearch
 
-Vector (now in coreX Manager) ships logs into this OpenSearch instance. If no documents are appearing:
+Vector (in the coreX Platform) ships logs into this OpenSearch instance. If no documents are appearing:
 
 1. Verify this stack is up and OpenSearch is healthy: `docker compose ps` and `docker compose logs opensearch`
-2. Verify Vector in coreX Manager is configured to ship to this OpenSearch (`opensearch:9200` on the shared network, with the correct admin password)
-3. Check the coreX Manager Vector logs for sink/transport errors
+2. Verify Vector in the coreX Platform is configured to ship to this OpenSearch (`opensearch:9200` on the shared network, with the correct admin password)
+3. Check the Vector logs of the coreX Platform for sink/transport errors
 
 ### OpenSearch health check fails
 
@@ -401,9 +472,10 @@ corex-logging/
 └── scripts/
     ├── setup-opensearch.sh     # Create index templates + Dashboards patterns + dashboards
     ├── setup-dashboards.py     # Create saved searches, visualizations, and dashboards
+    ├── dashboard_panels.py     # Vega specs of the dashboard panels
     ├── delete-dashboards-objects.py # Remove saved objects created by setup-dashboards.py
     └── index-templates/
-        ├── corex-log.json      # OpenSearch index template for HAProxy logs
+        ├── corex-log.json      # OpenSearch index template for request logs
         ├── waf-logs.json       # OpenSearch index template for WAF logs
-        └── mcp-gateway-logs.json # OpenSearch index template for MCP Gateway logs
+        └── mcp-events.json    # OpenSearch index template for MCP Gateway logs
 ```

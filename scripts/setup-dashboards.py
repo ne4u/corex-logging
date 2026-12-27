@@ -10,40 +10,28 @@ queries Dashboards for the existing index pattern IDs, then creates:
     - Slow Requests (>1s)
     - WAF Blocked Requests
     - Security Rule Hits
-    - Request Correlation (HAProxy + WAF)
+    - Request Correlation (Requests + WAF)
     - MCP Gateway Errors
     - MCP Gateway Denied
+    - MCP Gateway DLP/Guardrail Hits
     - MCP Gateway Slow Requests (>1s)
 
-  Visualizations (HAProxy):
-    - Requests Over Time (area chart, split by status)
-    - Status Code Distribution (pie)
-    - Top Client IPs (table)
-    - Top ASN Organizations (bar)
-    - Top Request Paths (table)
-    - Avg Response Time (line)
-
-  Visualizations (WAF):
-    - WAF Events Over Time (area)
-    - WAF Events by Message (bar)
-    - WAF Actions (pie)
-    - Top WAF Client IPs (table)
-
-  Visualizations (MCP Gateway):
-    - MCP Requests Over Time (area, split by method)
-    - MCP Method Distribution (pie)
-    - MCP Action Distribution (pie)
-    - MCP Status Distribution (pie)
-    - Top MCP Tools (table)
-    - Top MCP Servers (table)
-    - Top MCP Identities (table)
-    - MCP Avg Latency (line)
-    - MCP Latency by Tool (bar)
-
-  Dashboards:
-    - CoreX HAProxy Overview (6 panels)
-    - CoreX WAF Overview (4 panels)
+  Dashboards, whose panels are Vega visualizations (dashboard_panels.py):
+    - CoreX Request Overview (8 panels)
+        Request Summary, Requests Over Time, Response Time, Status Codes,
+        Top Hosts, Top Countries, Top Client IPs, Top Request Paths
+    - CoreX WAF Overview (11 panels)
+        WAF Summary, WAF Blocked vs. Detected, WAF Attack Categories,
+        Top WAF Rules, Top WAF Paths, Top WAF Source IPs, WAF Severity,
+        WAF Events by Protection, Top WAF Hosts, Top WAF Countries,
+        When Attacks Happen
     - MCP Gateway Overview (9 panels)
+        MCP Summary, MCP Requests Over Time, MCP Latency, Top MCP Tools,
+        Top MCP Servers, Top MCP Identities, MCP Methods, MCP Decisions,
+        Slowest MCP Tools
+
+Objects that already exist (matched by title) are updated in place, so a
+re-run after an upgrade moves them to the current field names.
 
 Usage:
   OPENSEARCH_ADMIN_PASSWORD=YourPassword ./scripts/setup-dashboards.py
@@ -57,10 +45,14 @@ import time
 import urllib.error
 import urllib.request
 
+import dashboard_panels as panels
+
 DASH_HOST = os.environ.get("DASH_HOST", "http://localhost:5601")
 OS_HOST = os.environ.get("OS_HOST", "https://localhost:9200")
 OS_USER = os.environ.get("OS_USER", "admin")
 OS_PASS = os.environ["OPENSEARCH_ADMIN_PASSWORD"]
+
+TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index-templates")
 
 _CTX = ssl.create_default_context()
 _CTX.check_hostname = False
@@ -142,9 +134,38 @@ def create_index_pattern(title):
     return resp.get("id")
 
 
-def populate_index_pattern_fields(pattern_title, pattern_id):
-    """Populate the field cache for an index pattern by fetching field caps
-    from OpenSearch and writing them directly into the saved object.
+def template_field_types(name):
+    """Flatten the mapping of index-templates/<name>.json to {field: type}."""
+    with open(os.path.join(TEMPLATE_DIR, f"{name}.json")) as f:
+        properties = json.load(f)["template"]["mappings"]["properties"]
+    types = {}
+
+    def walk(props, prefix):
+        for key, spec in props.items():
+            if "properties" in spec:
+                walk(spec["properties"], f"{prefix}{key}.")
+                continue
+            types[prefix + key] = spec["type"]
+            for sub, sub_spec in spec.get("fields", {}).items():
+                types[f"{prefix}{key}.{sub}"] = sub_spec["type"]
+
+    walk(properties, "")
+    return types
+
+
+# Map OpenSearch types to Dashboards field types
+_TYPE_MAP = {
+    "date": "date",
+    "integer": "number", "long": "number", "float": "number",
+    "double": "number", "short": "number", "byte": "number",
+    "ip": "ip",
+    "boolean": "boolean",
+    "keyword": "string", "text": "string",
+}
+
+
+def populate_index_pattern_fields(pattern_title, pattern_id, template_names):
+    """Write the field list of an index pattern into its saved object.
 
     OpenSearch Dashboards 3.x does NOT auto-populate the ``fields`` attribute
     when an index pattern is created via the Saved Objects API — the field
@@ -152,45 +173,36 @@ def populate_index_pattern_fields(pattern_title, pattern_id):
     visualizations referencing ``@timestamp`` (or any field) to fail with
     "Could not locate that index-pattern-field".
 
-    This function queries OpenSearch's ``_field_caps`` API for the pattern's
-    indices, builds the field metadata list in the format Dashboards expects,
-    and PUTs it back into the saved object. This must be called AFTER documents
-    have been ingested so the field caps return real mappings.
+    The fields come from the index templates, plus whatever else the existing
+    indices have. The templates win: right after an install or an upgrade
+    there is no index yet that was made from them.
     """
+    types = {}
     fc = os_req("GET", f"/{pattern_title}/_field_caps?fields=*")
-    if not fc or "fields" not in fc:
-        print(f"  {pattern_title}: no field caps returned", file=sys.stderr)
-        return False
+    for name, caps in (fc or {}).get("fields", {}).items():
+        os_type = next(iter(caps))
+        # Objects are listed too, but only their sub-fields can be queried.
+        if os_type not in ("object", "nested"):
+            types[name] = os_type
+    for template in template_names:
+        types.update(template_field_types(template))
 
-    # Map OpenSearch types to Dashboards field types
-    _TYPE_MAP = {
-        "date": "date",
-        "integer": "number", "long": "number", "float": "number",
-        "double": "number", "short": "number", "byte": "number",
-        "ip": "ip",
-        "boolean": "boolean",
-        "keyword": "string", "text": "string",
-    }
-
-    fields = []
-    for name, caps in fc["fields"].items():
-        # Skip OpenSearch metadata fields (_id, _index, _score, _type, _source, ...).
+    fields = [
+        {
+            "name": name,
+            "type": _TYPE_MAP.get(os_type, "string"),
+            "esTypes": [os_type],
+            "count": 0,
+            "scripted": False,
+            "searchable": True,
+            "aggregatable": os_type != "text",
+            "readFromDocValues": os_type != "text",
+        }
+        for name, os_type in sorted(types.items())
         # Dashboards does not support index-pattern fields that start with an
-        # underscore and will warn about them.
-        if name.startswith("_"):
-            continue
-        for es_type, info in caps.items():
-            fields.append({
-                "name": name,
-                "type": _TYPE_MAP.get(es_type, "string"),
-                "esTypes": [es_type],
-                "count": 0,
-                "scripted": False,
-                "searchable": info.get("searchable", True),
-                "aggregatable": info.get("aggregatable", True),
-                "readFromDocValues": info.get("aggregatable", True),
-            })
-            break  # Take first type per field
+        # underscore (_id, _index, _source, ...) and will warn about them.
+        if not name.startswith("_")
+    ]
 
     # Fetch the current saved object, update its fields, PUT it back
     obj = dash_req("GET", f"/api/saved_objects/index-pattern/{pattern_id}")
@@ -198,14 +210,11 @@ def populate_index_pattern_fields(pattern_title, pattern_id):
         return False
     attrs = obj["attributes"]
     attrs["fields"] = json.dumps(fields)
-    put_resp = dash_req("PUT", f"/api/saved_objects/index-pattern/{pattern_id}",
-                        {"attributes": attrs})
-    if put_resp:
-        ts = next((f for f in fields if f["name"] == "@timestamp"), None)
-        ts_info = f", @timestamp={ts['type']}" if ts else ", @timestamp=MISSING"
-        print(f"  {pattern_title}: {len(fields)} fields populated{ts_info}")
-        return True
-    return False
+    if not dash_req("PUT", f"/api/saved_objects/index-pattern/{pattern_id}",
+                    {"attributes": attrs}):
+        return False
+    print(f"  {pattern_title}: {len(fields)} fields populated")
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -225,188 +234,111 @@ def _find_saved_object(obj_type, title):
     return None
 
 
-def create_saved_search(title, description, query, index_pattern_id,
-                        columns=None, sort=None):
-    existing = _find_saved_object("search", title)
-    search_source = json.dumps({
-        "query": {"query": query, "language": "kuery"},
-        "indexRefName": "kibanaSavedObjectMeta.searchSourceJSON.index",
-        "filter": [],
-    })
-    body = {
-        "attributes": {
-            "title": title,
-            "description": description,
-            "kibanaSavedObjectMeta": {"searchSourceJSON": search_source},
-            "columns": columns or [],
-            "sort": sort or [],
-        },
-        "references": [
-            {"name": "kibanaSavedObjectMeta.searchSourceJSON.index",
-             "type": "index-pattern", "id": index_pattern_id},
-        ],
-    }
+def _save_object(obj_type, label, title, body, old_title=None):
+    """Create a saved object, or update the one with this title (or the title
+    it had in an earlier version of this script). Returns its id."""
+    existing = _find_saved_object(obj_type, title)
+    if not existing and old_title:
+        existing = _find_saved_object(obj_type, old_title)
     if existing:
-        resp = dash_req("PUT", f"/api/saved_objects/search/{existing}", body)
-        print(f"  saved search: {title} -> {existing} (updated)")
+        resp = dash_req("PUT", f"/api/saved_objects/{obj_type}/{existing}", body)
+        print(f"  {label}: {title} -> {existing} ({'updated' if resp else 'update FAILED'})")
         return existing
-    resp = dash_req("POST", "/api/saved_objects/search", body)
+    resp = dash_req("POST", f"/api/saved_objects/{obj_type}", body)
     oid = resp["id"] if resp else "?"
-    print(f"  saved search: {title} -> {oid}")
+    print(f"  {label}: {title} -> {oid}")
     return oid
 
 
-def create_viz(title, vis_type, aggs, params, index_pattern_id, schema="metric"):
-    existing = _find_saved_object("visualization", title)
-    if existing:
-        print(f"  visualization: {title} -> {existing} (exists)")
-        return existing
-    vis_state = {
-        "title": title,
-        "type": vis_type,
-        "params": params,
-        "aggs": aggs,
-    }
-    search_source = json.dumps({
-        "query": {"query": "", "language": "kuery"},
+def _search_source(query):
+    return {"searchSourceJSON": json.dumps({
+        "query": {"query": query, "language": "kuery"},
         "indexRefName": "kibanaSavedObjectMeta.searchSourceJSON.index",
         "filter": [],
-    })
-    body = {
+    })}
+
+
+def _index_reference(index_pattern_id):
+    return [{"name": "kibanaSavedObjectMeta.searchSourceJSON.index",
+             "type": "index-pattern", "id": index_pattern_id}]
+
+
+def any_of(field, values):
+    """KQL for: the field has one of these values."""
+    return f'{field}: ({" or ".join(json.dumps(v) for v in values)})'
+
+
+def create_saved_search(title, description, query, index_pattern_id, columns, old_title=None):
+    """Columns come after the time, which Discover always shows first."""
+    return _save_object("search", "saved search", title, {
+        "attributes": {
+            "title": title,
+            "description": description,
+            "kibanaSavedObjectMeta": _search_source(query),
+            "columns": columns,
+            "sort": [["@timestamp", "desc"]],
+        },
+        "references": _index_reference(index_pattern_id),
+    }, old_title)
+
+
+def create_panel(title, spec, old_title=None):
+    """Create a Vega visualization from a spec of dashboard_panels.py."""
+    vis_state = {
+        "title": title,
+        "type": "vega",
+        "params": {"spec": json.dumps(spec, indent=2, ensure_ascii=False)},
+        "aggs": [],
+    }
+    return _save_object("visualization", "visualization", title, {
         "attributes": {
             "title": title,
             "visState": json.dumps(vis_state),
             "uiStateJSON": "{}",
             "description": "",
             "version": 1,
-            "kibanaSavedObjectMeta": {"searchSourceJSON": search_source},
+            "kibanaSavedObjectMeta": {"searchSourceJSON": json.dumps({
+                "query": {"query": "", "language": "kuery"}, "filter": []})},
         },
-        "references": [
-            {"name": "kibanaSavedObjectMeta.searchSourceJSON.index",
-             "type": "index-pattern", "id": index_pattern_id},
-        ],
-    }
-    resp = dash_req("POST", "/api/saved_objects/visualization", body)
-    oid = resp["id"] if resp else "?"
-    print(f"  visualization: {title} -> {oid}")
-    return oid
+        "references": [],
+    }, old_title)
 
 
-def create_dashboard(title, panels, references):
-    existing = _find_saved_object("dashboard", title)
-    if existing:
-        print(f"  dashboard: {title} -> {existing} (exists)")
-        return existing
-    body = {
+def create_dashboard(title, description, rows, old_title=None):
+    """Create a dashboard from rows of (height, [(visualization id, width), ...]).
+
+    The grid has 48 columns. The first row holds the headline numbers, which
+    need no title.
+    """
+    grid, references, y = [], [], 0
+    for height, row in rows:
+        x = 0
+        for vis_id, width in row:
+            i = str(len(grid) + 1)
+            grid.append({
+                "panelIndex": i,
+                "gridData": {"x": x, "y": y, "w": width, "h": height, "i": i},
+                "type": "visualization",
+                "panelRefName": f"panel_{i}",
+                "embeddableConfig": {"hidePanelTitles": True} if y == 0 else {},
+                # Dashboards' migrations crash on a panel without a version
+                # (is640To720Panel).
+                "version": "3.0.0",
+            })
+            references.append({"name": f"panel_{i}", "type": "visualization", "id": vis_id})
+            x += width
+        y += height
+    return _save_object("dashboard", "dashboard", title, {
         "attributes": {
             "title": title,
-            "description": "",
-            "panelsJSON": json.dumps(panels),
+            "description": description,
+            "panelsJSON": json.dumps(grid),
             "optionsJSON": json.dumps({"hidePanelTitles": False, "useMargins": True}),
             "version": 1,
             "timeRestore": False,
         },
         "references": references,
-    }
-    resp = dash_req("POST", "/api/saved_objects/dashboard", body)
-    oid = resp["id"] if resp else "?"
-    print(f"  dashboard: {title} -> {oid}")
-    return oid
-
-
-# ---------------------------------------------------------------------------
-# Visualization builders — return (aggs, params) for create_viz
-# ---------------------------------------------------------------------------
-
-def agg_count(id="1"):
-    return {"id": id, "type": "count", "schema": "metric", "params": {}}
-
-
-def agg_terms(id, field, size=10, order="desc", order_by="1", schema="segment"):
-    return {"id": id, "type": "terms", "schema": schema, "params": {
-        "field": field, "size": size, "order": order, "orderBy": order_by,
-    }}
-
-
-def agg_date_histogram(id, field):
-    return {"id": id, "type": "date_histogram", "schema": "segment", "params": {
-        "field": field, "useNormalizedOpenSearchInterval": True,
-        "min_doc_count": 1, "extended_bounds": {},
-    }}
-
-
-def agg_avg(id, field):
-    return {"id": id, "type": "avg", "schema": "metric", "params": {"field": field}}
-
-
-# Common axis/params templates
-
-_AREA_PARAMS = {
-    "type": "area",
-    "addTooltip": True, "addLegend": True, "legendPosition": "right",
-    "addTimeMarker": False, "times": [],
-    "seriesParams": [{"show": True, "type": "area", "mode": "stacked",
-                      "data": {"id": "1", "label": "Count"},
-                      "drawLinesBetweenPoints": True, "showCircles": True,
-                      "interpolate": "linear", "valueAxis": "ValueAxis-1"}],
-    "categoryAxes": [{"id": "CategoryAxis-1", "type": "category", "position": "bottom",
-                      "show": True, "style": {}, "scale": {"type": "linear"},
-                      "labels": {"show": True, "truncate": 25}, "title": {}}],
-    "valueAxes": [{"id": "ValueAxis-1", "name": "LeftAxis-1", "type": "value",
-                   "position": "left", "show": True, "style": {},
-                   "scale": {"type": "linear", "mode": "normal"},
-                   "labels": {"show": True, "rotate": 0, "filter": False, "truncate": 100},
-                   "title": {"text": "Count"}}],
-    "grid": {"categoryLines": False, "style": {"color": "#eee"}},
-}
-
-_LINE_PARAMS = {
-    "type": "line",
-    "addTooltip": True, "addLegend": True, "legendPosition": "right",
-    "seriesParams": [{"show": True, "type": "line", "mode": "normal",
-                      "data": {"id": "1", "label": "Average"},
-                      "drawLinesBetweenPoints": True, "showCircles": True,
-                      "interpolate": "linear", "valueAxis": "ValueAxis-1"}],
-    "categoryAxes": [{"id": "CategoryAxis-1", "type": "category", "position": "bottom",
-                      "show": True, "style": {}, "scale": {"type": "linear"},
-                      "labels": {"show": True, "truncate": 25}, "title": {}}],
-    "valueAxes": [{"id": "ValueAxis-1", "name": "LeftAxis-1", "type": "value",
-                   "position": "left", "show": True, "style": {},
-                   "scale": {"type": "linear", "mode": "normal"},
-                   "labels": {"show": True, "rotate": 0, "filter": False, "truncate": 100},
-                   "title": {"text": "Avg ms"}}],
-    "grid": {"categoryLines": False, "style": {"color": "#eee"}},
-}
-
-_PIE_PARAMS = {
-    "type": "pie",
-    "addTooltip": True, "addLegend": True, "legendPosition": "right",
-    "isDonut": True,
-    "labels": {"show": False, "values": True, "last_level": True, "truncate": 100},
-}
-
-_BAR_PARAMS = {
-    "type": "histogram",
-    "addTooltip": True, "addLegend": True, "legendPosition": "right",
-    "seriesParams": [{"show": True, "type": "histogram", "mode": "stacked",
-                      "data": {"id": "1", "label": "Count"},
-                      "valueAxis": "ValueAxis-1"}],
-    "categoryAxes": [{"id": "CategoryAxis-1", "type": "category", "position": "bottom",
-                      "show": True, "style": {}, "scale": {"type": "linear"},
-                      "labels": {"show": True, "truncate": 25}, "title": {}}],
-    "valueAxes": [{"id": "ValueAxis-1", "name": "LeftAxis-1", "type": "value",
-                   "position": "left", "show": True, "style": {},
-                   "scale": {"type": "linear", "mode": "normal"},
-                   "labels": {"show": True, "rotate": 0, "filter": False, "truncate": 100},
-                   "title": {"text": "Count"}}],
-    "grid": {"categoryLines": False, "style": {"color": "#eee"}},
-}
-
-_TABLE_PARAMS = {
-    "perPage": 10, "showPartialRows": False, "showMetricsAtAllLevels": False,
-    "showTotal": False, "showToolbar": True, "totalFunc": "sum",
-    "sort": {"columnIndex": None, "direction": None},
-}
+    }, old_title)
 
 
 # ---------------------------------------------------------------------------
@@ -421,7 +353,7 @@ def main():
     print("Finding index patterns...")
     corex_pattern_id = find_index_pattern("corex-log-*")
     waf_pattern_id = find_index_pattern("waf-logs-*")
-    mcp_pattern_id = find_index_pattern("mcp-gateway-logs-*")
+    mcp_pattern_id = find_index_pattern("mcp-events-*")
 
     if not corex_pattern_id:
         print("ERROR: index pattern 'corex-log-*' not found. Run setup-opensearch.sh first.",
@@ -432,13 +364,13 @@ def main():
               file=sys.stderr)
         sys.exit(1)
     if not mcp_pattern_id:
-        print("ERROR: index pattern 'mcp-gateway-logs-*' not found. Run setup-opensearch.sh first.",
+        print("ERROR: index pattern 'mcp-events-*' not found. Run setup-opensearch.sh first.",
               file=sys.stderr)
         sys.exit(1)
 
     print(f"  corex-log-* -> {corex_pattern_id}")
     print(f"  waf-logs-* -> {waf_pattern_id}")
-    print(f"  mcp-gateway-logs-* -> {mcp_pattern_id}")
+    print(f"  mcp-events-* -> {mcp_pattern_id}")
 
     combined_pattern_id = find_index_pattern("corex-log-*,waf-logs-*")
     if combined_pattern_id:
@@ -448,240 +380,134 @@ def main():
         combined_pattern_id = create_index_pattern("corex-log-*,waf-logs-*")
 
     # Populate index pattern field caches BEFORE creating visualizations.
-    # This must run AFTER documents have been ingested so the field caps
-    # return real mappings. Without this, Dashboards 3.x leaves the fields
-    # array empty and visualizations fail with "Could not locate that
-    # index-pattern-field" or "Saved field X is invalid for use with the
-    # Terms aggregation".
+    # Without this, Dashboards 3.x leaves the fields array empty and
+    # visualizations fail with "Could not locate that index-pattern-field" or
+    # "Saved field X is invalid for use with the Terms aggregation".
     print("\nPopulating index pattern fields...")
-    for title, pid in [("corex-log-*", corex_pattern_id),
-                       ("waf-logs-*", waf_pattern_id),
-                       ("mcp-gateway-logs-*", mcp_pattern_id),
-                       ("corex-log-*,waf-logs-*", combined_pattern_id)]:
+    for title, pid, templates in [
+            ("corex-log-*", corex_pattern_id, ["corex-log"]),
+            ("waf-logs-*", waf_pattern_id, ["waf-logs"]),
+            ("mcp-events-*", mcp_pattern_id, ["mcp-events"]),
+            ("corex-log-*,waf-logs-*", combined_pattern_id, ["corex-log", "waf-logs"])]:
         if pid:
-            ok = populate_index_pattern_fields(title, pid)
+            ok = populate_index_pattern_fields(title, pid, templates)
             if not ok:
                 print(f"  {title}: FAILED", file=sys.stderr)
 
     # ---- Saved Searches ----
     print("\nCreating saved searches...")
+    # Only columns that differ between the rows of a search and are rarely empty.
+    # Everything else is one click away, in the expanded row.
+    client = ["client_ip", "country", "city"]
+    mcp = ["identity_name", "server_name", "method", "tool"]
+
     create_saved_search("4xx/5xx Errors", "HTTP 4xx and 5xx responses",
-                        "status >= 400", corex_pattern_id)
-    create_saved_search("Slow Requests (>1s)", "Requests with backend response time > 1000ms",
-                        "be_response_time > 1000", corex_pattern_id)
-    create_saved_search("WAF Blocked Requests", "WAF events with denied/blocked action",
-                        'action: "denied" or action: "blocked"', waf_pattern_id)
-    create_saved_search("Security Rule Hits", "Requests that triggered security rules",
-                        "sec_rule: *", corex_pattern_id)
+                        "status >= 400 and not session_time: *", corex_pattern_id,
+                        ["status", "method", "host", "uri", *client, "upstream_status",
+                         "waf_action"])
+    create_saved_search("Slow Requests (>1s)", "Requests that took longer than 1 second",
+                        "request_time > 1", corex_pattern_id,
+                        ["request_time", "upstream_time", "method", "host", "uri", *client,
+                         "upstream", "bytes"])
+    # These use the definitions of the dashboard panels, to match their numbers.
+    create_saved_search("WAF Blocked Requests",
+                        "Requests stopped by a WAF rule, rate limit, ban or other protection",
+                        any_of("action", panels.BLOCKING)
+                        + " and not " + any_of("module", panels.NOT_WAF), waf_pattern_id,
+                        ["action", "module", "rule_id", "msg", "host", "uri", *client])
+    create_saved_search("Security Rule Hits", "Requests that matched a security rule",
+                        'module: "rules"', waf_pattern_id,
+                        ["action", "msg", "host", "uri", *client])
 
     # MCP Gateway saved searches
-    create_saved_search("MCP Gateway Errors", "MCP Gateway requests with error status",
-                        'status: "error"', mcp_pattern_id)
-    create_saved_search("MCP Gateway Denied", "MCP Gateway requests that were denied",
-                        'action: "deny"', mcp_pattern_id)
+    refused = any_of("action", panels.MCP_REFUSED)
+    create_saved_search("MCP Gateway Errors",
+                        "MCP Gateway requests that failed. Refused requests are in "
+                        "\"MCP Gateway Denied\".",
+                        f"status: * and not {any_of('status', panels.MCP_OK)} and not {refused}",
+                        mcp_pattern_id, ["status", "error", *mcp, "latency_ms"])
+    create_saved_search("MCP Gateway Denied",
+                        "MCP Gateway requests that were denied, blocked, rate limited, "
+                        "not authenticated, or held for approval",
+                        refused, mcp_pattern_id, ["action", "error", *mcp])
+    create_saved_search("MCP Gateway DLP/Guardrail Hits",
+                        "MCP Gateway requests that matched a DLP or guardrail rule",
+                        "dlp_hits.rule: * or guardrail_hits.rule: * or "
+                        + any_of("action", ["dlp_blocked", "guardrail_blocked", "blocked"]),
+                        mcp_pattern_id,
+                        ["action", "identity_name", "tool", "dlp_hits.rule", "dlp_hits.action",
+                         "guardrail_hits.rule", "guardrail_hits.action"])
     create_saved_search("MCP Gateway Slow Requests (>1s)",
                         "MCP Gateway requests with latency > 1000ms",
-                        "latency_ms > 1000", mcp_pattern_id)
+                        "latency_ms > 1000", mcp_pattern_id,
+                        ["latency_ms", *mcp, "bytes_out", "status"])
 
-    # Correlation saved search — spans both indices, sorted by timestamp
+    # Correlation saved search: spans both indices
     if combined_pattern_id:
         create_saved_search(
-            "Request Correlation (HAProxy + WAF)",
-            "Combined view of HAProxy request logs and WAF events, correlated by unique_id. "
-            "Filter by unique_id to see the full request lifecycle: HAProxy log entry + all WAF rule hits.",
-            "unique_id: *", combined_pattern_id,
-            columns=["@timestamp", "unique_id", "client", "client_ip",
-                     "method", "path", "status", "action",
-                     "rule_id", "msg", "severity", "uri"],
-            sort=[["@timestamp", "desc"]])
+            "Request Correlation (Requests + WAF)",
+            "Combined view of request logs and WAF events, correlated by unique_id. "
+            "Filter by unique_id to see the full request lifecycle: request log entry + all WAF events.",
+            'unique_id: * and not unique_id: ""', combined_pattern_id,
+            ["unique_id", *client, "host", "uri", "status", "module", "action", "rule_id",
+             "msg"],
+            old_title="Request Correlation (HAProxy + WAF)")
 
-    # ---- HAProxy Visualizations ----
-    print("\nCreating HAProxy visualizations...")
-    v_reqs_time = create_viz(
-        "Requests Over Time", "area",
-        [agg_count(), agg_date_histogram("2", "@timestamp"),
-         {**agg_terms("3", "status", size=10, schema="group")}],
-        _AREA_PARAMS, corex_pattern_id)
+    # Objects are found by title, so a renamed one needs its old title to be
+    # updated instead of left behind.
 
-    v_status = create_viz(
-        "Status Code Distribution", "pie",
-        [agg_count(), agg_terms("2", "status", size=10)],
-        _PIE_PARAMS, corex_pattern_id)
+    print("\nCreating request visualizations...")
+    create_dashboard("CoreX Request Overview", "Traffic, errors and response times", [
+        (6, [(create_panel("Request Summary", panels.request_summary()), 48)]),
+        (13, [(create_panel("Requests Over Time", panels.request_timeline()), 24),
+              (create_panel("Response Time", panels.request_latency(),
+                            old_title="Avg Response Time"), 24)]),
+        (17, [(create_panel("Status Codes", panels.request_statuses(),
+                            old_title="Status Code Distribution"), 16),
+              (create_panel("Top Hosts", panels.request_hosts(),
+                            old_title="Top ASN Organizations"), 16),
+              (create_panel("Top Countries", panels.request_countries()), 16)]),
+        (18, [(create_panel("Top Client IPs", panels.request_clients()), 16),
+              (create_panel("Top Request Paths", panels.request_paths()), 32)]),
+    ], old_title="CoreX HAProxy Overview")
 
-    v_top_ips = create_viz(
-        "Top Client IPs", "table",
-        [agg_count(), {**agg_terms("2", "client", size=20, schema="bucket"),
-                       "params": {"field": "client", "size": 20, "order": "desc",
-                                  "orderBy": "1", "customLabel": "Client IP"}}],
-        _TABLE_PARAMS, corex_pattern_id)
-
-    v_asn_orgs = create_viz(
-        "Top ASN Organizations", "histogram",
-        [agg_count(), agg_terms("2", "asn_org", size=10)],
-        _BAR_PARAMS, corex_pattern_id)
-
-    v_top_paths = create_viz(
-        "Top Request Paths", "table",
-        [agg_count(), {**agg_terms("2", "path", size=20, schema="bucket"),
-                       "params": {"field": "path", "size": 20, "order": "desc",
-                                  "orderBy": "1", "customLabel": "Request Path"}}],
-        _TABLE_PARAMS, corex_pattern_id)
-
-    v_avg_rt = create_viz(
-        "Avg Response Time", "line",
-        [agg_avg("1", "be_response_time"), agg_date_histogram("2", "@timestamp")],
-        _LINE_PARAMS, corex_pattern_id)
-
-    # ---- WAF Visualizations ----
     print("\nCreating WAF visualizations...")
-    v_waf_time = create_viz(
-        "WAF Events Over Time", "area",
-        [agg_count(), agg_date_histogram("2", "@timestamp")],
-        _AREA_PARAMS, waf_pattern_id)
+    create_dashboard("CoreX WAF Overview", "Requests that the WAF and other protections flagged", [
+        (6, [(create_panel("WAF Summary", panels.waf_summary()), 48)]),
+        (16, [(create_panel("WAF Blocked vs. Detected", panels.waf_timeline(),
+                            old_title="WAF Events Over Time"), 32),
+              (create_panel("WAF Attack Categories", panels.waf_categories(),
+                            old_title="WAF Events by Message"), 16)]),
+        (18, [(create_panel("Top WAF Rules", panels.waf_rules()), 16),
+              (create_panel("Top WAF Paths", panels.waf_paths()), 16),
+              (create_panel("Top WAF Source IPs", panels.waf_clients(),
+                            old_title="Top WAF Client IPs"), 16)]),
+        (12, [(create_panel("WAF Severity", panels.waf_severity(),
+                            old_title="WAF Actions"), 16),
+              (create_panel("WAF Events by Protection", panels.waf_modules(),
+                            old_title="WAF Events by Module"), 16),
+              (create_panel("Top WAF Hosts", panels.waf_hosts()), 16)]),
+        (17, [(create_panel("Top WAF Countries", panels.waf_countries()), 16),
+              (create_panel("When Attacks Happen", panels.waf_heatmap()), 32)]),
+    ])
 
-    v_waf_messages = create_viz(
-        "WAF Events by Message", "histogram",
-        [agg_count(), agg_terms("2", "msg.keyword", size=15)],
-        _BAR_PARAMS, waf_pattern_id)
-
-    v_waf_actions = create_viz(
-        "WAF Actions", "pie",
-        [agg_count(), agg_terms("2", "action", size=10)],
-        _PIE_PARAMS, waf_pattern_id)
-
-    v_waf_ips = create_viz(
-        "Top WAF Client IPs", "table",
-        [agg_count(), {**agg_terms("2", "client_ip", size=20, schema="bucket"),
-                       "params": {"field": "client_ip", "size": 20, "order": "desc",
-                                  "orderBy": "1", "customLabel": "Client IP"}}],
-        _TABLE_PARAMS, waf_pattern_id)
-
-    # ---- MCP Gateway Visualizations ----
     print("\nCreating MCP Gateway visualizations...")
-    v_mcp_time = create_viz(
-        "MCP Requests Over Time", "area",
-        [agg_count(), agg_date_histogram("2", "@timestamp"),
-         {**agg_terms("3", "method", size=10, schema="group")}],
-        _AREA_PARAMS, mcp_pattern_id)
-
-    v_mcp_methods = create_viz(
-        "MCP Method Distribution", "pie",
-        [agg_count(), agg_terms("2", "method", size=10)],
-        _PIE_PARAMS, mcp_pattern_id)
-
-    v_mcp_actions = create_viz(
-        "MCP Action Distribution", "pie",
-        [agg_count(), agg_terms("2", "action", size=10)],
-        _PIE_PARAMS, mcp_pattern_id)
-
-    v_mcp_status = create_viz(
-        "MCP Status Distribution", "pie",
-        [agg_count(), agg_terms("2", "status", size=10)],
-        _PIE_PARAMS, mcp_pattern_id)
-
-    v_mcp_tools = create_viz(
-        "Top MCP Tools", "table",
-        [agg_count(), {**agg_terms("2", "tool", size=20, schema="bucket"),
-                       "params": {"field": "tool", "size": 20, "order": "desc",
-                                  "orderBy": "1", "customLabel": "Tool"}}],
-        _TABLE_PARAMS, mcp_pattern_id)
-
-    v_mcp_servers = create_viz(
-        "Top MCP Servers", "table",
-        [agg_count(), {**agg_terms("2", "server_name", size=20, schema="bucket"),
-                       "params": {"field": "server_name", "size": 20, "order": "desc",
-                                  "orderBy": "1", "customLabel": "Server"}}],
-        _TABLE_PARAMS, mcp_pattern_id)
-
-    v_mcp_identities = create_viz(
-        "Top MCP Identities", "table",
-        [agg_count(), {**agg_terms("2", "identity_name", size=20, schema="bucket"),
-                       "params": {"field": "identity_name", "size": 20, "order": "desc",
-                                  "orderBy": "1", "customLabel": "Identity"}}],
-        _TABLE_PARAMS, mcp_pattern_id)
-
-    v_mcp_latency = create_viz(
-        "MCP Avg Latency", "line",
-        [agg_avg("1", "latency_ms"), agg_date_histogram("2", "@timestamp")],
-        _LINE_PARAMS, mcp_pattern_id)
-
-    v_mcp_latency_tool = create_viz(
-        "MCP Latency by Tool", "histogram",
-        [agg_avg("1", "latency_ms"), agg_terms("2", "tool", size=15)],
-        _BAR_PARAMS, mcp_pattern_id)
-
-    # ---- Dashboards ----
-    print("\nCreating dashboards...")
-
-    # HAProxy Overview — 6 panels in a 48-col grid
-    # Each panel needs a "version" field for Dashboards' migration logic
-    # (is640To720Panel checks panel.version — null causes a crash).
-    haproxy_panels = [
-        {"panelIndex": 1, "gridData": {"x": 0, "y": 0, "w": 48, "h": 8, "i": "1"},
-         "type": "visualization", "panelRefName": "panel_1", "version": "3.0.0"},
-        {"panelIndex": 2, "gridData": {"x": 0, "y": 8, "w": 24, "h": 8, "i": "2"},
-         "type": "visualization", "panelRefName": "panel_2", "version": "3.0.0"},
-        {"panelIndex": 3, "gridData": {"x": 24, "y": 8, "w": 24, "h": 8, "i": "3"},
-         "type": "visualization", "panelRefName": "panel_3", "version": "3.0.0"},
-        {"panelIndex": 4, "gridData": {"x": 0, "y": 16, "w": 24, "h": 8, "i": "4"},
-         "type": "visualization", "panelRefName": "panel_4", "version": "3.0.0"},
-        {"panelIndex": 5, "gridData": {"x": 24, "y": 16, "w": 24, "h": 8, "i": "5"},
-         "type": "visualization", "panelRefName": "panel_5", "version": "3.0.0"},
-        {"panelIndex": 6, "gridData": {"x": 0, "y": 24, "w": 48, "h": 8, "i": "6"},
-         "type": "visualization", "panelRefName": "panel_6", "version": "3.0.0"},
-    ]
-    haproxy_refs = [
-        {"name": f"panel_{i+1}", "type": "visualization", "id": vid}
-        for i, vid in enumerate([v_reqs_time, v_status, v_avg_rt,
-                                 v_top_ips, v_asn_orgs, v_top_paths])
-    ]
-    create_dashboard("CoreX HAProxy Overview", haproxy_panels, haproxy_refs)
-
-    # WAF Overview — 4 panels
-    waf_panels = [
-        {"panelIndex": 1, "gridData": {"x": 0, "y": 0, "w": 48, "h": 8, "i": "1"},
-         "type": "visualization", "panelRefName": "panel_1", "version": "3.0.0"},
-        {"panelIndex": 2, "gridData": {"x": 0, "y": 8, "w": 24, "h": 8, "i": "2"},
-         "type": "visualization", "panelRefName": "panel_2", "version": "3.0.0"},
-        {"panelIndex": 3, "gridData": {"x": 24, "y": 8, "w": 24, "h": 8, "i": "3"},
-         "type": "visualization", "panelRefName": "panel_3", "version": "3.0.0"},
-        {"panelIndex": 4, "gridData": {"x": 0, "y": 16, "w": 48, "h": 8, "i": "4"},
-         "type": "visualization", "panelRefName": "panel_4", "version": "3.0.0"},
-    ]
-    waf_refs = [
-        {"name": f"panel_{i+1}", "type": "visualization", "id": vid}
-        for i, vid in enumerate([v_waf_time, v_waf_messages, v_waf_actions, v_waf_ips])
-    ]
-    create_dashboard("CoreX WAF Overview", waf_panels, waf_refs)
-
-    # MCP Gateway Overview — 9 panels in a 48-col grid
-    mcp_panels = [
-        {"panelIndex": 1, "gridData": {"x": 0, "y": 0, "w": 48, "h": 8, "i": "1"},
-         "type": "visualization", "panelRefName": "panel_1", "version": "3.0.0"},
-        {"panelIndex": 2, "gridData": {"x": 0, "y": 8, "w": 16, "h": 8, "i": "2"},
-         "type": "visualization", "panelRefName": "panel_2", "version": "3.0.0"},
-        {"panelIndex": 3, "gridData": {"x": 16, "y": 8, "w": 16, "h": 8, "i": "3"},
-         "type": "visualization", "panelRefName": "panel_3", "version": "3.0.0"},
-        {"panelIndex": 4, "gridData": {"x": 32, "y": 8, "w": 16, "h": 8, "i": "4"},
-         "type": "visualization", "panelRefName": "panel_4", "version": "3.0.0"},
-        {"panelIndex": 5, "gridData": {"x": 0, "y": 16, "w": 24, "h": 8, "i": "5"},
-         "type": "visualization", "panelRefName": "panel_5", "version": "3.0.0"},
-        {"panelIndex": 6, "gridData": {"x": 24, "y": 16, "w": 24, "h": 8, "i": "6"},
-         "type": "visualization", "panelRefName": "panel_6", "version": "3.0.0"},
-        {"panelIndex": 7, "gridData": {"x": 0, "y": 24, "w": 16, "h": 8, "i": "7"},
-         "type": "visualization", "panelRefName": "panel_7", "version": "3.0.0"},
-        {"panelIndex": 8, "gridData": {"x": 16, "y": 24, "w": 16, "h": 8, "i": "8"},
-         "type": "visualization", "panelRefName": "panel_8", "version": "3.0.0"},
-        {"panelIndex": 9, "gridData": {"x": 32, "y": 24, "w": 16, "h": 8, "i": "9"},
-         "type": "visualization", "panelRefName": "panel_9", "version": "3.0.0"},
-    ]
-    mcp_refs = [
-        {"name": f"panel_{i+1}", "type": "visualization", "id": vid}
-        for i, vid in enumerate([v_mcp_time, v_mcp_methods, v_mcp_actions,
-                                 v_mcp_status, v_mcp_latency, v_mcp_latency_tool,
-                                 v_mcp_tools, v_mcp_servers, v_mcp_identities])
-    ]
-    create_dashboard("MCP Gateway Overview", mcp_panels, mcp_refs)
+    create_dashboard("MCP Gateway Overview", "Calls to MCP servers, refusals and latency", [
+        (6, [(create_panel("MCP Summary", panels.mcp_summary(),
+                           old_title="MCP Status Distribution"), 48)]),
+        (13, [(create_panel("MCP Requests Over Time", panels.mcp_timeline()), 24),
+              (create_panel("MCP Latency", panels.mcp_latency(),
+                            old_title="MCP Avg Latency"), 24)]),
+        (15, [(create_panel("Top MCP Tools", panels.mcp_tools()), 16),
+              (create_panel("Top MCP Servers", panels.mcp_servers()), 16),
+              (create_panel("Top MCP Identities", panels.mcp_identities()), 16)]),
+        (14, [(create_panel("MCP Methods", panels.mcp_methods(),
+                            old_title="MCP Method Distribution"), 16),
+              (create_panel("MCP Decisions", panels.mcp_actions(),
+                            old_title="MCP Action Distribution"), 16),
+              (create_panel("Slowest MCP Tools", panels.mcp_slowest_tools(),
+                            old_title="MCP Latency by Tool"), 16)]),
+    ])
 
     print("\nDashboard setup complete!")
     print(f"  Dashboards URL: {DASH_HOST}/app/dashboards")

@@ -4,18 +4,102 @@
     "settings": {
       "number_of_shards": 1,
       "number_of_replicas": 0,
-      "index.refresh_interval": "5s"
+      "index.refresh_interval": "5s",
+      "index.mapping.ignore_malformed": true,
+      "analysis": {
+        "char_filter": { "strip_query": { "type": "pattern_replace", "pattern": "\\?.*$", "replacement": "" } },
+        "normalizer": { "uri_path": { "type": "custom", "char_filter": ["strip_query"] } }
+      }
     },
     "mappings": {
+      "date_detection": false,
+      "dynamic_templates": [{"strings_as_keyword": {"match_mapping_type": "string", "mapping": {"type": "keyword", "ignore_above": 1024}}}],
       "properties": {
         "@timestamp": { "type": "date" },
         "unique_id": { "type": "keyword" },
+        "module": { "type": "keyword" },
+        "action": { "type": "keyword" },
+        "status": { "type": "integer" },
         "rule_id": { "type": "keyword" },
         "severity": { "type": "keyword" },
         "msg": { "type": "text", "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } } },
         "client_ip": { "type": "ip" },
-        "uri": { "type": "text", "fields": { "keyword": { "type": "keyword", "ignore_above": 1024 } } },
-        "action": { "type": "keyword" }
+        "country": { "type": "keyword" },
+        "city": { "type": "keyword" },
+        "host": { "type": "keyword" },
+        "uri": {
+          "type": "text",
+          "fields": {
+            "keyword": { "type": "keyword", "ignore_above": 1024 },
+            "path": { "type": "keyword", "normalizer": "uri_path", "ignore_above": 1024 }
+          }
+        },
+        "ja4": { "type": "keyword" },
+        "ja4h": { "type": "keyword" },
+        "detail": {
+          "properties": {
+            "msg": { "type": "keyword", "ignore_above": 1024 },
+            "reason": { "type": "keyword", "ignore_above": 1024 },
+            "rule_id": { "type": "keyword" },
+            "severity": { "type": "keyword" },
+            "matched_rules": { "type": "keyword", "ignore_above": 1024 },
+            "rules": {
+              "type": "nested",
+              "include_in_parent": true,
+              "properties": { "rule_id": { "type": "keyword" }, "severity": { "type": "keyword" }, "msg": { "type": "keyword", "ignore_above": 1024 } }
+            },
+            "body_len": { "type": "long" },
+            "max": { "type": "long" },
+            "window_secs": { "type": "long" },
+            "retry_after_secs": { "type": "long" },
+            "kind": { "type": "keyword" },
+            "entry": { "type": "keyword", "ignore_above": 1024 },
+            "offset": { "type": "long" },
+            "mode": { "type": "keyword" },
+            "response_status": { "type": "integer" },
+            "encoding": { "type": "keyword" },
+            "truncated": { "type": "boolean" },
+            "fragment": { "type": "keyword", "ignore_above": 1024 }
+          }
+        },
+        "method": { "type": "keyword" },
+        "reason": { "type": "keyword" },
+        "listener_id": { "type": "integer" },
+        "logic_rule_id": { "type": "integer" },
+        "logic_rule": { "type": "keyword" },
+        "identity": { "type": "keyword" },
+        "issuer": { "type": "keyword" },
+        "claim": { "type": "keyword" },
+        "source": { "type": "keyword" },
+        "object": { "type": "keyword" },
+        "repeats": { "type": "long" },
+        "logic_login_id": { "type": "integer" },
+        "logic_login_rev": { "type": "keyword" },
+        "agent": {
+          "properties": {
+            "plane": { "type": "keyword" },
+            "identity_id": { "type": "integer" },
+            "identity_name": { "type": "keyword" },
+            "team_id": { "type": "integer" },
+            "cred_kind": { "type": "keyword" },
+            "key_id": { "type": "keyword" },
+            "root_subject": { "type": "keyword" },
+            "chain": { "properties": { "sub": { "type": "keyword" }, "iid": { "type": "integer" } } },
+            "decision": { "type": "keyword" },
+            "scope": { "type": "keyword" },
+            "approval_id": { "type": "keyword" },
+            "budget": { "properties": { "slug": { "type": "keyword" }, "used": { "type": "long" }, "limit": { "type": "long" }, "reserved": { "type": "long" } } },
+            "trace_id": { "type": "keyword" }
+          }
+        },
+        "tags": { "type": "keyword" },
+        "message": { "type": "text" },
+        "source_type": { "type": "keyword" },
+        "source_ip": { "type": "ip" },
+        "file": { "type": "keyword" },
+        "appname": { "type": "keyword" },
+        "_syslog_version": { "type": "keyword" },
+        "timestamp": { "type": "date" }
       }
     }
   }
