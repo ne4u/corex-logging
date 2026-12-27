@@ -398,7 +398,7 @@ def main():
     print("\nCreating saved searches...")
     # Only columns that differ between the rows of a search and are rarely empty.
     # Everything else is one click away, in the expanded row.
-    client = ["client_ip", "country", "city"]
+    client = ["client_ip", "country_name", "city"]
     mcp = ["identity_name", "server_name", "method", "tool"]
 
     create_saved_search("4xx/5xx Errors", "HTTP 4xx and 5xx responses",

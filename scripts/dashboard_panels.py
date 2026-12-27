@@ -710,10 +710,15 @@ def waf_paths():
                     note=_plural("datum.b.clients.value", "source IP", "source IPs"))
 
 
-# Where a client IP is: "Minneapolis, US". Empty if the logs do not say.
-_PLACE_AGGS = {name: {"terms": _top_terms(name, 1)} for name in ("city", "country")}
-_CITY, _COUNTRY = (f"(length(datum.b.{name}.buckets) ? datum.b.{name}.buckets[0].key : '')"
-                   for name in ("city", "country"))
+def _top_key(name, otherwise="''"):
+    return f"(length(datum.b.{name}.buckets) ? datum.b.{name}.buckets[0].key : {otherwise})"
+
+
+# Where a client IP is: "Minneapolis, United States". Empty if the logs do not
+# say. Logs without the name of the country show its code.
+_PLACE_AGGS = {name: {"terms": _top_terms(name, 1)}
+               for name in ("city", "country", "country_name")}
+_CITY, _COUNTRY = _top_key("city"), _top_key("country_name", _top_key("country"))
 _PLACE = f"{_CITY} + ({_CITY} && {_COUNTRY} ? ', ' : '') + {_COUNTRY}"
 
 
@@ -723,9 +728,14 @@ def waf_clients():
                          + _plural("datum.b.paths.value", "path", "paths"))
 
 
+# The rows are country codes, which the filters use, and show the names.
+_COUNTRY_ROWS = {"label": _top_key("country_name", "datum.b.key"),
+                 "more": {"clients": _unique("client_ip"), "city": _PLACE_AGGS["city"],
+                          "country_name": _PLACE_AGGS["country_name"]}}
+
+
 def waf_countries():
-    return _waf_top("country", "Country", mono=False, rows=8,
-                    more={"clients": _unique("client_ip"), "city": _PLACE_AGGS["city"]},
+    return _waf_top("country", "Country", mono=False, rows=8, **_COUNTRY_ROWS,
                     note=_plural("datum.b.clients.value", "source IP", "source IPs")
                          + f" + ({_CITY} ? ', most requests from ' + {_CITY} : '')")
 
@@ -829,10 +839,10 @@ def request_statuses():
         **_HTTP_QUERY)
 
 
-def _request_top(field, header, columns=(), more=None, **params):
+def _request_top(field, header, columns=(), more=None, label="datum.b.key", **params):
     return _ranking(
         REQUESTS, {"top": {"terms": _top_terms(field), "aggs": {**HTTP_SPLIT, **(more or {})}}},
-        header, "datum.b.key", "datum.b.doc_count", parts=_HTTP_PARTS, columns=columns,
+        header, label, "datum.b.doc_count", parts=_HTTP_PARTS, columns=columns,
         buckets="top.buckets", click=f"{{term: {{'{field}': datum.b.key}}}}",
         click_label=f"'{header}: ' + datum.label", **{"mono": True, **params}, **_HTTP_QUERY)
 
@@ -846,8 +856,7 @@ def request_clients():
 
 
 def request_countries():
-    return _request_top("country", "Country", mono=False, rows=8,
-                        more={"clients": _unique("client_ip"), "city": _PLACE_AGGS["city"]},
+    return _request_top("country", "Country", mono=False, rows=8, **_COUNTRY_ROWS,
                         note=_plural("datum.b.clients.value", "client IP", "client IPs")
                              + f" + ({_CITY} ? ', most requests from ' + {_CITY} : '')")
 

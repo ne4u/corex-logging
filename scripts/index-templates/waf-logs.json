@@ -25,6 +25,7 @@
         "msg": { "type": "text", "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } } },
         "client_ip": { "type": "ip" },
         "country": { "type": "keyword" },
+        "country_name": { "type": "keyword" },
         "city": { "type": "keyword" },
         "host": { "type": "keyword" },
         "uri": {
