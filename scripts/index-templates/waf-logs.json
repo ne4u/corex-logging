@@ -27,6 +27,8 @@
         "country": { "type": "keyword" },
         "country_name": { "type": "keyword" },
         "city": { "type": "keyword" },
+        "asn": { "type": "keyword" },
+        "asn_org": { "type": "keyword", "ignore_above": 256 },
         "host": { "type": "keyword" },
         "uri": {
           "type": "text",

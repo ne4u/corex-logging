@@ -29,6 +29,8 @@
         "country": { "type": "keyword" },
         "country_name": { "type": "keyword" },
         "city": { "type": "keyword" },
+        "asn": { "type": "keyword" },
+        "asn_org": { "type": "keyword", "ignore_above": 256 },
         "listener": { "type": "keyword" },
         "method": { "type": "keyword" },
         "host": { "type": "keyword" },

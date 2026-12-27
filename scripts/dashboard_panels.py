@@ -861,6 +861,17 @@ def request_countries():
                              + f" + ({_CITY} ? ', most requests from ' + {_CITY} : '')")
 
 
+def request_networks():
+    """Who runs the networks that clients are in, such as their provider."""
+    more = "datum.b.asns.value > 1 ? ' and ' + (datum.b.asns.value - 1) + ' more' : ''"
+    return _request_top(
+        "asn_org", "Organization", mono=False,
+        more={"asn": {"terms": _top_terms("asn", 1)}, "asns": _unique("asn"),
+              "clients": _unique("client_ip")},
+        note=f"{_top_key('asn')} + ({more}) + ' · ' + "
+             + _plural("datum.b.clients.value", "client IP", "client IPs"))
+
+
 def request_paths():
     p95 = "datum.b.p.values['95.0']"
     return _request_top(

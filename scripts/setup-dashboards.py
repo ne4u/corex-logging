@@ -17,9 +17,10 @@ queries Dashboards for the existing index pattern IDs, then creates:
     - MCP Gateway Slow Requests (>1s)
 
   Dashboards, whose panels are Vega visualizations (dashboard_panels.py):
-    - CoreX Request Overview (8 panels)
+    - CoreX Request Overview (9 panels)
         Request Summary, Requests Over Time, Response Time, Status Codes,
-        Top Hosts, Top Countries, Top Client IPs, Top Request Paths
+        Top Hosts, Top Countries, Top Client IPs, Top ASN Organizations,
+        Top Request Paths
     - CoreX WAF Overview (11 panels)
         WAF Summary, WAF Blocked vs. Detected, WAF Attack Categories,
         Top WAF Rules, Top WAF Paths, Top WAF Source IPs, WAF Severity,
@@ -65,8 +66,8 @@ OLD_FIELDS = {
     "path": "uri", "query": "uri", "total_time": "request_time",
     "be_response_time": "upstream_time", "action": "waf_action", "waf_status": "waf_action",
     "waf_rules_hit": "waf_rules", "waf_rule_ids": "waf_rules",
-    "xff": None, "asn": None, "asn_org": None, "asn_network": None, "sec_rule": None,
-    "rl_name": None, "termination": None, "be_connect_time": None,
+    "xff": None, "asn_network": None, "sec_rule": None, "rl_name": None, "termination": None,
+    "be_connect_time": None,
 }
 
 _CTX = ssl.create_default_context()
@@ -475,7 +476,7 @@ def main():
     print("\nCreating saved searches...")
     # Only columns that differ between the rows of a search and are rarely empty.
     # Everything else is one click away, in the expanded row.
-    client = ["client_ip", "country_name", "city"]
+    client = ["client_ip", "asn_org", "country_name", "city"]
     mcp = ["identity_name", "server_name", "method", "tool"]
 
     create_saved_search("4xx/5xx Errors", "HTTP 4xx and 5xx responses",
@@ -544,11 +545,11 @@ def main():
                             old_title="Avg Response Time"), 24)]),
         (17, [(create_panel("Status Codes", panels.request_statuses(),
                             old_title="Status Code Distribution"), 16),
-              (create_panel("Top Hosts", panels.request_hosts(),
-                            old_title="Top ASN Organizations"), 16),
+              (create_panel("Top Hosts", panels.request_hosts()), 16),
               (create_panel("Top Countries", panels.request_countries()), 16)]),
-        (18, [(create_panel("Top Client IPs", panels.request_clients()), 16),
-              (create_panel("Top Request Paths", panels.request_paths()), 32)]),
+        (18, [(create_panel("Top Client IPs", panels.request_clients()), 24),
+              (create_panel("Top ASN Organizations", panels.request_networks()), 24)]),
+        (18, [(create_panel("Top Request Paths", panels.request_paths()), 48)]),
     ], old_title="CoreX HAProxy Overview")
 
     print("\nCreating WAF visualizations...")
