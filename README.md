@@ -167,12 +167,32 @@ The panels are [Vega](https://vega.github.io/vega/) visualizations, defined in `
 1. Pull the new images and restart: `docker compose pull --ignore-buildable && docker compose up -d --build`. OpenSearch cannot be downgraded on the same data, so take a snapshot or a copy of the data directory first.
 2. Re-run `./scripts/setup-opensearch.sh` to install the current index templates and update the dashboards.
 
-An index template only applies to indices created after it. Existing indices keep their old mapping, so panels that use new fields can show an error until the next daily index is created (midnight UTC). After that, those panels leave out the days before the upgrade.
+An index template only applies to indices created after it. Existing indices keep their old mapping, so panels that use new fields show an error, no data or `0` until the next daily index is created (midnight UTC). After that, those panels leave out the days before the upgrade. The logs of those days are still there; to see them in all panels, [rebuild their indices](#rebuild-indices-with-an-old-mapping).
 
 When coming from the earlier, HAProxy-based coreX Manager:
 
 - Existing indices are kept, but their documents have the old field names (`client`, `path`, `be_response_time`, ...), so the new dashboards show them only in part. See [Request log fields](#request-log-fields) for the new names.
 - MCP Gateway events moved from `mcp-gateway-logs-*` to `mcp-events-*`. The old indices, their template and their index pattern are left alone. Delete the `mcp-gateway-logs-*` index pattern in Dashboards once its indices are gone, or Dashboards reports "No matching indices found".
+
+### Rebuild indices with an old mapping
+
+After step 2, list the indices that still have an old mapping. This changes nothing:
+
+```bash
+OPENSEARCH_ADMIN_PASSWORD=YourPassword ./scripts/rebuild-indices.py
+```
+
+Then pass the names of those to rebuild:
+
+```bash
+OPENSEARCH_ADMIN_PASSWORD=YourPassword ./scripts/rebuild-indices.py corex-log-2026.12.26 waf-logs-2026.12.26
+```
+
+The script copies each index, checks that the copy is complete, deletes the index, creates it again from the current template and copies the logs back. It needs free disk space for a second copy of the largest index. If it is interrupted, run it again with the same names. While an index is being rebuilt, the dashboards show its day only in part.
+
+The index of today (UTC) can be rebuilt while logs come in, but a log that arrives in the instant the index is replaced is lost. Rebuild it after midnight UTC to rule that out.
+
+This does not add fields that the logs never had: logs from before the [country lookup](#country-and-city) stay without a country, and indices of the HAProxy-based coreX Manager keep their old field names.
 
 ## Request Log Fields
 
@@ -473,6 +493,7 @@ corex-logging/
     ├── setup-opensearch.sh     # Create index templates + Dashboards patterns + dashboards
     ├── setup-dashboards.py     # Create saved searches, visualizations, and dashboards
     ├── dashboard_panels.py     # Vega specs of the dashboard panels
+    ├── rebuild-indices.py      # Rebuild indices that still have an old field mapping
     ├── delete-dashboards-objects.py # Remove saved objects created by setup-dashboards.py
     └── index-templates/
         ├── corex-log.json      # OpenSearch index template for request logs
