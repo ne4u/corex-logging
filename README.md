@@ -113,7 +113,7 @@ This creates:
 - Saved searches: "4xx/5xx Errors", "Slow Requests (>1s)", "WAF Blocked Requests", "Security Rule Hits", "Request Correlation (Requests + WAF)", "MCP Gateway Errors", "MCP Gateway Denied", "MCP Gateway DLP/Guardrail Hits", "MCP Gateway Slow Requests (>1s)"
 - Dashboards: "CoreX Request Overview" (8 panels), "CoreX WAF Overview" (11 panels), and "MCP Gateway Overview" (9 panels). See [Dashboards](#dashboards).
 
-The script can be re-run at any time. Objects it created before are updated in place, which also overwrites changes made to them in the UI; save your own versions under another title.
+The script can be re-run at any time. Objects it created before are updated in place, which also overwrites changes made to them in the UI; save your own versions under another title. In your own saved searches on `corex-log-*`, it only replaces columns that have [old field names](#request-log-fields), such as `client`, and resets a sort order by one of them.
 
 ### 4. Verify data in OpenSearch
 
@@ -172,6 +172,7 @@ An index template only applies to indices created after it. Existing indices kee
 When coming from the earlier, HAProxy-based coreX Manager:
 
 - Existing indices are kept, but their documents have the old field names (`client`, `path`, `be_response_time`, ...), so the new dashboards show them only in part. See [Request log fields](#request-log-fields) for the new names.
+- `setup-opensearch.sh` moves the columns of your own saved searches on `corex-log-*` to the new field names, and removes columns that are no longer logged. Logs from before the upgrade have no values in the new columns. It does not change what a search looks for, but lists the searches that look for old fields. Check those yourself, as values can differ too: `total_time > 1000` is now `request_time > 1`.
 - MCP Gateway events moved from `mcp-gateway-logs-*` to `mcp-events-*`. The old indices, their template and their index pattern are left alone. Delete the `mcp-gateway-logs-*` index pattern in Dashboards once its indices are gone, or Dashboards reports "No matching indices found".
 
 ### Rebuild indices with an old mapping

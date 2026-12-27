@@ -31,7 +31,9 @@ queries Dashboards for the existing index pattern IDs, then creates:
         Slowest MCP Tools
 
 Objects that already exist (matched by title) are updated in place, so a
-re-run after an upgrade moves them to the current field names.
+re-run after an upgrade moves them to the current field names. In your own
+saved searches on corex-log-*, columns of the earlier, HAProxy-based logs are
+replaced by the current ones, and sorting by one of those is reset.
 
 Usage:
   OPENSEARCH_ADMIN_PASSWORD=YourPassword ./scripts/setup-dashboards.py
@@ -39,6 +41,7 @@ Usage:
 import base64
 import json
 import os
+import re
 import ssl
 import sys
 import time
@@ -53,6 +56,18 @@ OS_USER = os.environ.get("OS_USER", "admin")
 OS_PASS = os.environ["OPENSEARCH_ADMIN_PASSWORD"]
 
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index-templates")
+
+# Request log fields of the earlier, HAProxy-based logs and what replaces them,
+# or comes closest. None means that there is nothing like it in the request log
+# anymore. bytes_out is not here because TCP sessions still have it.
+OLD_FIELDS = {
+    "client": "client_ip", "frontend": "listener", "backend": "upstream", "server": "upstream",
+    "path": "uri", "query": "uri", "total_time": "request_time",
+    "be_response_time": "upstream_time", "action": "waf_action", "waf_status": "waf_action",
+    "waf_rules_hit": "waf_rules", "waf_rule_ids": "waf_rules",
+    "xff": None, "asn": None, "asn_org": None, "asn_network": None, "sec_rule": None,
+    "rl_name": None, "termination": None, "be_connect_time": None,
+}
 
 _CTX = ssl.create_default_context()
 _CTX.check_hostname = False
@@ -282,6 +297,68 @@ def create_saved_search(title, description, query, index_pattern_id, columns, ol
     }, old_title)
 
 
+def _fields_in_filter(node):
+    """Everything in a filter (OpenSearch query DSL) that can be a field name."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "field":
+                yield value
+            elif key != "query":  # a keyword of the DSL
+                yield key
+            yield from _fields_in_filter(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _fields_in_filter(value)
+
+
+def _old_fields_searched(source):
+    """The old fields that a search looks for, in its query or its filters."""
+    query = (source.get("query") or {}).get("query")
+    found = re.findall(rf"(?<![\w.@\"-])({'|'.join(OLD_FIELDS)})\s*[:<>=]", query) \
+        if isinstance(query, str) else []
+    for item in source.get("filter") or []:
+        found += _fields_in_filter({k: v for k, v in item.items() if k not in ("meta", "$state")})
+    return [name for name in OLD_FIELDS if name in found]
+
+
+def update_old_searches(index_pattern_id):
+    """Replace columns with old field names in the saved searches of an index
+    pattern. What they search for is left alone, as values can differ too:
+    times were in milliseconds and are in seconds now."""
+    resp = dash_req("GET", "/api/saved_objects/_find?type=search&per_page=1000")
+    if not resp:
+        print("  FAILED", file=sys.stderr)
+        return
+    nothing = True
+    for obj in resp["saved_objects"]:
+        if not any(ref["id"] == index_pattern_id and ref["name"].endswith("searchSourceJSON.index")
+                   for ref in obj["references"]):
+            continue
+        attributes = obj["attributes"]
+        title, columns = attributes["title"], attributes.get("columns") or []
+        old = [name for name in columns if name in OLD_FIELDS]
+        if old:
+            nothing = False
+            new = dict.fromkeys(OLD_FIELDS.get(name, name) for name in columns)
+            sort = attributes.get("sort") or []
+            if sort and isinstance(sort[0], str):
+                sort = [sort]
+            sort = [item for item in sort if item[0] not in OLD_FIELDS]
+            ok = dash_req("PUT", f"/api/saved_objects/search/{obj['id']}", {"attributes": {
+                "columns": [name for name in new if name],
+                "sort": sort or [["@timestamp", "desc"]]}})
+            changes = ", ".join(f"{name} -> {OLD_FIELDS[name] or 'removed'}" for name in old)
+            print(f"  {title}: {changes}{'' if ok else ' FAILED'}")
+        source = json.loads(attributes.get("kibanaSavedObjectMeta", {})
+                            .get("searchSourceJSON") or "{}")
+        searched = _old_fields_searched(source)
+        if searched:
+            nothing = False
+            print(f"  {title}: please check, it searches for old fields: {', '.join(searched)}")
+    if nothing:
+        print("  none")
+
+
 def create_panel(title, spec, old_title=None):
     """Create a Vega visualization from a spec of dashboard_panels.py."""
     vis_state = {
@@ -452,6 +529,9 @@ def main():
             ["unique_id", *client, "host", "uri", "status", "module", "action", "rule_id",
              "msg"],
             old_title="Request Correlation (HAProxy + WAF)")
+
+    print("\nUpdating other saved searches with old field names...")
+    update_old_searches(corex_pattern_id)
 
     # Objects are found by title, so a renamed one needs its old title to be
     # updated instead of left behind.
