@@ -1,0 +1,70 @@
+{
+  "index_patterns": ["mcp-events-*"],
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "index.refresh_interval": "5s",
+      "index.mapping.ignore_malformed": true
+    },
+    "mappings": {
+      "date_detection": false,
+      "dynamic_templates": [{"strings_as_keyword": {"match_mapping_type": "string", "mapping": {"type": "keyword", "ignore_above": 1024}}}],
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "request_id": { "type": "keyword" },
+        "session_id": { "type": "keyword" },
+        "identity_id": { "type": "integer" },
+        "identity_name": { "type": "keyword" },
+        "team_id": { "type": "integer" },
+        "team_name": { "type": "keyword" },
+        "server_id": { "type": "integer" },
+        "server_name": { "type": "keyword" },
+        "method": { "type": "keyword" },
+        "tool": { "type": "keyword" },
+        "resource_uri": { "type": "text", "fields": { "keyword": { "type": "keyword", "ignore_above": 1024 } } },
+        "prompt": { "type": "text", "fields": { "keyword": { "type": "keyword", "ignore_above": 512 } } },
+        "action": { "type": "keyword" },
+        "status": { "type": "keyword" },
+        "latency_ms": { "type": "integer" },
+        "error": { "type": "text", "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } } },
+        "bytes_in": { "type": "long" },
+        "bytes_out": { "type": "long" },
+        "dlp_hits": {
+          "properties": { "rule": { "type": "keyword" }, "detector": { "type": "keyword" }, "action": { "type": "keyword" }, "count": { "type": "integer" } }
+        },
+        "guardrail_hits": {
+          "properties": { "rule": { "type": "keyword" }, "pack": { "type": "keyword" }, "action": { "type": "keyword" }, "count": { "type": "integer" } }
+        },
+        "params": { "type": "text" },
+        "result": { "type": "text" },
+        "agent": {
+          "properties": {
+            "plane": { "type": "keyword" },
+            "identity_id": { "type": "integer" },
+            "identity_name": { "type": "keyword" },
+            "team_id": { "type": "integer" },
+            "cred_kind": { "type": "keyword" },
+            "key_id": { "type": "keyword" },
+            "root_subject": { "type": "keyword" },
+            "chain": { "properties": { "sub": { "type": "keyword" }, "iid": { "type": "integer" } } },
+            "decision": { "type": "keyword" },
+            "scope": { "type": "keyword" },
+            "approval_id": { "type": "keyword" },
+            "budget": { "properties": { "slug": { "type": "keyword" }, "used": { "type": "long" }, "limit": { "type": "long" }, "reserved": { "type": "long" } } },
+            "trace_id": { "type": "keyword" }
+          }
+        },
+        "host": { "type": "keyword" },
+        "message": { "type": "text" },
+        "source_type": { "type": "keyword" },
+        "source_ip": { "type": "ip" },
+        "file": { "type": "keyword" },
+        "appname": { "type": "keyword" },
+        "_syslog_version": { "type": "keyword" },
+        "timestamp": { "type": "date" },
+        "_parse_error": { "type": "text", "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } } }
+      }
+    }
+  }
+}

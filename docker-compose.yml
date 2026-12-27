@@ -1,6 +1,6 @@
 services:
   opensearch:
-    image: opensearchproject/opensearch:3.8.0
+    image: opensearchproject/opensearch:3.10.1
     environment:
       - cluster.name=corex-logging
       - node.name=opensearch
@@ -27,7 +27,7 @@ services:
       - logging-net
 
   opensearch-dashboards:
-    image: opensearchproject/opensearch-dashboards:3.8.0
+    image: opensearchproject/opensearch-dashboards:3.10.0
     volumes:
       - ./opensearch-dashboards/opensearch_dashboards.yml:/usr/share/opensearch-dashboards/config/opensearch_dashboards.yml:ro
     environment:
@@ -47,12 +47,12 @@ services:
   opensearch-mcp:
     container_name: opensearch-mcp
     hostname: opensearch-mcp
-    image: opensearch-mcp:0.11.0
+    image: opensearch-mcp:0.12.0
     build:
       context: .
       dockerfile_inline: |
         FROM python:3.13-slim
-        RUN pip install --no-cache-dir opensearch-mcp-server-py==0.11.0
+        RUN pip install --no-cache-dir opensearch-mcp-server-py==0.12.0
         ENTRYPOINT ["python", "-m", "mcp_server_opensearch"]
     command: --transport stream --host 0.0.0.0 --port 9900 --log-format json --debug
     env_file: [.env]
